@@ -263,9 +263,6 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
         m_timeAtLastClick = hostTime;
       }
 
-      const auto secondsAfterClick = duration_cast<duration<double>>(hostTime - m_timeAtLastClick);
-      const auto secondsAfterReset = duration_cast<duration<double>>(hostTime - m_timeAtLastReset);
-
       auto phase = timeline.phaseAtTime(hostTime, quantum);
       if (phase < m_phase || phase == 0)
       {
@@ -273,6 +270,9 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
         m_timeAtLastReset = hostTime;
       }
       m_phase = phase;
+
+      const auto secondsAfterClick = duration_cast<duration<double>>(hostTime - m_timeAtLastClick);
+      const auto secondsAfterReset = duration_cast<duration<double>>(hostTime - m_timeAtLastReset);
 
       if (secondsAfterClick < clickDuration)
       {

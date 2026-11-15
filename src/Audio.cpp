@@ -37,11 +37,7 @@ Audio::Audio(ableton::Link& link) : m_engine(link), m_sampleTime(0.)
   initialize();
   start();
 
-#ifdef AUDIO_USE_RTAUDIO
-  int numDevices = m_audioDevice.getDeviceCount();
-#else
   int numDevices = Pa_GetDeviceCount();
-#endif
 
   if (numDevices < 0)
   {
@@ -59,42 +55,6 @@ Audio::~Audio()
 
 // -------------------------------------------------------------------------------------------------
 
-#ifdef AUDIO_USE_RTAUDIO
-int Audio::audioCallbackRTA(void* outputBuffer,
-  void* inputBuffer,
-  unsigned int nBufferFrames,
-  double streamTime,
-  RtAudioStreamStatus status,
-  void* userData)
-{
-
-  using namespace std::chrono;
-  float* buffer = static_cast<float*>(outputBuffer);
-  Audio& platform = *static_cast<Audio*>(userData);
-  Engine& engine = platform.m_engine;
-
-  const auto hostTime = platform.m_hostTimeFilter.sampleTimeToHostTime(platform.m_sampleTime);
-
-  platform.m_sampleTime += nBufferFrames;
-
-  const auto bufferBeginAtOutput = hostTime + engine.outputLatency();
-
-  engine.process(bufferBeginAtOutput, nBufferFrames);
-
-  const auto& bufferReset = engine.bufferReset();
-  const auto& bufferClock = engine.bufferClock();
-
-  unsigned long i = 0;
-  for (; i < nBufferFrames; ++i)
-  {
-    buffer[i * 2] = bufferReset[i];
-    buffer[i * 2 + 1] = bufferClock[i];
-  }
-
-  return 0;
-}
-
-#else
 // -------------------------------------------------------------------------------------------------
 
 int Audio::audioCallbackPA(const void* /*inputBuffer*/,
@@ -127,47 +87,11 @@ int Audio::audioCallbackPA(const void* /*inputBuffer*/,
 
   return paContinue;
 }
-#endif
 
 // -------------------------------------------------------------------------------------------------
 
 void Audio::initialize()
 {
-#ifdef AUDIO_USE_RTAUDIO
-
-  if (m_audioDevice.getDeviceCount() < 1)
-  {
-    throw std::runtime_error("No audio interfaces found");
-  }
-
-  try
-  {
-    m_audioStreamParameters.deviceId = m_audioDevice.getDefaultOutputDevice();
-    m_audioStreamParameters.nChannels = 2;
-    m_audioStreamParameters.firstChannel = 0;
-    m_audioBufferSize = m_engine.bufferSize() / 2;
-
-
-    RtAudio::StreamOptions options;
-    options.flags = RTAUDIO_SCHEDULE_REALTIME | RTAUDIO_MINIMIZE_LATENCY | RTAUDIO_HOG_DEVICE;
-    options.numberOfBuffers = 8;
-
-    RtAudio::DeviceInfo deviceInfo
-      = m_audioDevice.getDeviceInfo(m_audioDevice.getDefaultOutputDevice());
-    m_audioDevice.openStream(&m_audioStreamParameters,
-      NULL,
-      RTAUDIO_FLOAT32,
-      static_cast<unsigned>(m_engine.sampleRate()),
-      &m_audioBufferSize,
-      &Audio::audioCallbackRTA,
-      this,
-      &options);
-  }
-  catch (RtAudioError e)
-  {
-    throw std::runtime_error(e.getMessage());
-  }
-#else
   PaError result = Pa_Initialize();
   if (result)
   {
@@ -206,23 +130,12 @@ void Audio::initialize()
   {
     throw std::runtime_error("No valid audio stream.");
   }
-#endif
 }
 
 // -------------------------------------------------------------------------------------------------
 
 void Audio::uninitialize()
 {
-#ifdef AUDIO_USE_RTAUDIO
-  try
-  {
-    m_audioDevice.closeStream();
-  }
-  catch (RtAudioError e)
-  {
-    throw std::runtime_error(e.getMessage());
-  }
-#else
   PaError result = Pa_CloseStream(m_stream);
   if (result)
   {
@@ -234,45 +147,23 @@ void Audio::uninitialize()
   {
     throw std::runtime_error("No valid audio stream.");
   }
-#endif
 }
 
 // -------------------------------------------------------------------------------------------------
 
 void Audio::start()
 {
-#ifdef AUDIO_USE_RTAUDIO
-  try
-  {
-    m_audioDevice.startStream();
-  }
-  catch (RtAudioError e)
-  {
-    throw std::runtime_error(e.getMessage());
-  }
-#else
   PaError result = Pa_StartStream(m_stream);
   if (result)
   {
     throw std::runtime_error("Could not start Audio Stream. (" + std::to_string(result) + ")");
   }
-#endif
 }
 
 // -------------------------------------------------------------------------------------------------
 
 void Audio::stop()
 {
-#ifdef AUDIO_USE_RTAUDIO
-  try
-  {
-    m_audioDevice.stopStream();
-  }
-  catch (RtAudioError e)
-  {
-    throw std::runtime_error(e.getMessage());
-  }
-#else
   if (m_stream == nullptr)
   {
     return;
@@ -283,7 +174,6 @@ void Audio::stop()
   {
     throw std::runtime_error("Could not stop Audio Stream. (" + std::to_string(result) + ")");
   }
-#endif
 }
 
 // -------------------------------------------------------------------------------------------------

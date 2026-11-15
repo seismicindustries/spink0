@@ -73,12 +73,23 @@ echo ""
 echo ""
 echo ""
 echo -e "[ \033[1m\033[96mpink\033[m ] Install dependencies --------------------------------------------------"
+## WiringPi left Raspberry Pi OS; the community fork's release is pinned by its SHA-256.
+WIRINGPI_DEB=wiringpi_3.20_armhf.deb
+WIRINGPI_URL=https://github.com/WiringPi/WiringPi/releases/download/v3.20/$WIRINGPI_DEB
+WIRINGPI_SHA256=77b66d85109374f82ed5e1da03f7e710b3ec419fd9c39db10c0d66ca1542c055
+
 if [ $platform == "osx" ];
   then
-    brew install cmake
+    brew install cmake pkgconf portaudio
   else
     sudo apt-get update
-    sudo apt-get install -y --force-yes libasound-dev librtaudio-dev cmake wiringpi
+    sudo apt-get install -y cmake build-essential pkg-config portaudio19-dev libasound2-dev
+    if [ $platform == "linux-rpi" ];
+      then
+        wget -q $WIRINGPI_URL -O /tmp/$WIRINGPI_DEB
+        echo "$WIRINGPI_SHA256  /tmp/$WIRINGPI_DEB" | sha256sum --check --quiet || exit -3
+        sudo apt-get install -y /tmp/$WIRINGPI_DEB
+    fi
 fi
 
 echo ""
@@ -95,26 +106,18 @@ fi
 echo ""
 echo ""
 echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Build and install portaudio -------------------------------------------"
-cd modules/portaudio
-./configure --with-alsa --without-oss --without-jack
-make
-sudo make install
-cd ../../
-echo a
-
-echo ""
-echo ""
-echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Build and install nanomsg ---------------------------------------------"
-cd modules/nanomsg
-mkdir build
-cd build
-cmake ..
-make
-sudo make install
-sudo ldconfig
-cd ../../../
+if [ "$1" == "no-ui" ];
+  then
+    echo -e "[ \033[1m\033[96mpink\033[m ] Build and install nanomsg for the WebSocket UI ----------------------"
+    cd modules/nanomsg
+    mkdir build
+    cd build
+    cmake ..
+    make
+    sudo make install
+    sudo ldconfig
+    cd ../../../
+fi
 
 
 echo ""

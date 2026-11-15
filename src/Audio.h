@@ -11,11 +11,7 @@
 #include <ableton/platforms/Config.hpp>
 #include <ableton/link/HostTimeFilter.hpp>
 
-#ifdef AUDIO_USE_RTAUDIO
-#include <RtAudio.h>
-#else
 #include <portaudio.h>
-#endif
 // -------------------------------------------------------------------------------------------------
 
 namespace sl
@@ -36,21 +32,12 @@ public:
   }
 
 private:
-#ifdef AUDIO_USE_RTAUDIO
-  static int audioCallbackRTA(void* outputBuffer,
-    void* inputBuffer,
-    unsigned int nBufferFrames,
-    double streamTime,
-    RtAudioStreamStatus status,
-    void* userData);
-#else
   static int audioCallbackPA(const void* inputBuffer,
     void* outputBuffer,
     unsigned long inNumFrames,
     const PaStreamCallbackTimeInfo* timeInfo,
     PaStreamCallbackFlags statusFlags,
     void* userData);
-#endif
 
   void initialize();
   void uninitialize();
@@ -62,13 +49,7 @@ private:
   Engine m_engine;
   double m_sampleTime;
 
-#ifdef AUDIO_USE_RTAUDIO
-  RtAudio m_audioDevice;
-  unsigned m_audioBufferSize;
-  RtAudio::StreamParameters m_audioStreamParameters;
-#else
   PaStream* m_stream;
-#endif
 };
 
 // -------------------------------------------------------------------------------------------------

@@ -245,8 +245,6 @@ int main(int argc_, char* argv_[])
     daemonize("/tmp/", "/var/run/pinkd.pid");
   }
 
-  std::shared_ptr<Pink> pink(new Pink(120., 4., 1.0));
-
   try
   {
     std::shared_ptr<Pink> pink(new Pink(120., 4., 1.0));

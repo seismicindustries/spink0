@@ -5,7 +5,11 @@
         ##      ##
 ##########      ############################################################# shaduzlabs.com #######
 
-cmake_minimum_required (VERSION 3.0)
+cmake_minimum_required (VERSION 3.16)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 project (pink)
 
 set(PINK_ROOT_DIR ${CMAKE_CURRENT_LIST_DIR})
@@ -14,7 +18,7 @@ set(PINK_MODULES_DIR ${PINK_ROOT_DIR}/modules)
 
 option(USE_PI_ZERO "Use RaspberryPI Zero shield as user interface" ON)
 option(USE_WEBSOCKET "Use the WebSocket based user interface" ON)
-option(USE_RTAUDIO "Use the RtAudio as audio backend instead of portaudio" OFF)
+option(PINK_BUILD_TESTS "Build the host tests" ON)
 
 if(${CMAKE_PROJECT_NAME} STREQUAL ${PROJECT_NAME})
   set(IS_PINK ON)
@@ -30,7 +34,7 @@ endif()
 
 if( CMAKE_CXX_COMPILER_ID MATCHES "GNU|AppleClang|Clang" )
   set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftemplate-depth=256 -std=c++11 -fPIC -O3")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ftemplate-depth=256 -fPIC -O3")
 
   if(CMAKE_CXX_COMPILER_ID MATCHES "AppleClang|Clang")
     foreach(flag_var CMAKE_C_FLAGS CMAKE_CXX_FLAGS)
@@ -159,8 +163,6 @@ set(
   src_SRCS
     src/Audio.cpp
     src/Audio.h
-    src/Engine.cpp
-    src/Engine.h
     src/main.cpp
     src/Pink.cpp
     src/Pink.h
@@ -175,7 +177,12 @@ set(
     ${src_ui_none_SRCS}
 )
 
+add_library( pink_engine STATIC src/Engine.cpp src/Engine.h )
+target_include_directories( pink_engine PUBLIC src )
+target_link_libraries( pink_engine PUBLIC Ableton::Link )
+
 add_executable( ${PROJECT_NAME} ${PINK_SRCS} )
+target_link_libraries( pink PRIVATE pink_engine )
 set_target_properties( pink PROPERTIES OUTPUT_NAME pinkd)
 
 if(USE_PI_ZERO)
@@ -185,26 +192,14 @@ if(USE_WEBSOCKET)
   target_link_libraries( pink PRIVATE cereal nmws)
   target_compile_definitions(pink PRIVATE UI_USE_WEBSOCKET)
 endif()
-if(USE_RTAUDIO)
-  message("   Using RtAudio")
-  add_subdirectory( ${PINK_MODULES_DIR}/rtaudio )
-  target_include_directories( pink PRIVATE ${PINK_MODULES_DIR}/rtaudio )
-  target_compile_definitions( pink PRIVATE AUDIO_USE_RTAUDIO )
-  if(UNIX)
-    target_link_libraries( pink PRIVATE rtaudio )
-  else()
-    target_link_libraries( pink PRIVATE rtaudio_static )
-  endif()
-else()
-  message("   Using Portaudio")
-  target_link_libraries( pink PRIVATE portaudio )
-endif()
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PORTAUDIO REQUIRED IMPORTED_TARGET portaudio-2.0)
+target_link_libraries( pink PRIVATE PkgConfig::PORTAUDIO )
 
 target_include_directories( pink PRIVATE src ${PINK_BUILD_DIR} /usr/include /usr/local/include)
 
 if(APPLE)
   target_link_libraries( pink PRIVATE "-framework CoreServices" "-framework CoreFoundation" "-framework AudioUnit" "-framework AudioToolbox" "-framework CoreAudio" Ableton::Link)
-  target_link_libraries( pink PRIVATE /usr/local/lib/libportaudio.a)
 else()
   if(USE_PI_ZERO)
     target_link_libraries( pink PRIVATE wiringPi)
@@ -213,6 +208,16 @@ else()
   target_link_libraries( pink PRIVATE Ableton::Link pthread)
 endif()
 
+
+# Tests ------------------------------------------------------------------------------------------ #
+
+if(PINK_BUILD_TESTS)
+  enable_testing()
+  add_executable( pink_tests tests/EngineTest.cpp )
+  target_include_directories( pink_tests PRIVATE ${PINK_ROOT_DIR}/tests/third_party/catch )
+  target_link_libraries( pink_tests PRIVATE pink_engine )
+  add_test( NAME pink_tests COMMAND pink_tests )
+endif()
 
 # Install ---------------------------------------------------------------------------------------- #
 
