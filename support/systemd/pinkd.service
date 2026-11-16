@@ -1,0 +1,16 @@
+[Unit]
+Description=spink0: Ableton Link to clock and reset
+After=sound.target
+
+[Service]
+Type=simple
+# Clock edges come from audio buffers; a CPU clocking down mid-buffer delays them.
+ExecStartPre=-/bin/sh -c 'echo performance > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor'
+# The pulse amplitude at the jacks scales with the PWM card's volume.
+ExecStartPre=-/usr/bin/amixer -q -c Headphones sset PCM 100%
+ExecStart=/usr/sbin/pinkd no-daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

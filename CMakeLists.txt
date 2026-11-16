@@ -221,7 +221,7 @@ endif()
 
 # Install ---------------------------------------------------------------------------------------- #
 
-if(UNIX)
+if(UNIX AND NOT APPLE)
   install(TARGETS pink DESTINATION /usr/sbin COMPONENT binaries)
-  install(PROGRAMS ${PINK_ROOT_DIR}/support/init.d/pink DESTINATION /etc/init.d/ )
+  install(FILES ${PINK_ROOT_DIR}/support/systemd/pinkd.service DESTINATION /etc/systemd/system/ )
 endif()

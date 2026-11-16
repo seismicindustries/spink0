@@ -13,11 +13,11 @@
 platform='unknown'
 unamestr=`uname`
 if [[ "$unamestr" == 'Linux' ]]; then
-  if [ ! -d "/home/pi/" ];
+  if grep -qs 'Raspberry Pi' /proc/device-tree/model;
     then
-      platform='linux'
-    else
       platform='linux-rpi'
+    else
+      platform='linux'
   fi
 elif [[ "$unamestr" == 'Darwin' ]];
   then
@@ -66,12 +66,6 @@ echo ""
 echo ""
 echo ""
 echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Update submodules -----------------------------------------------------"
-git submodule update --init --recursive
-
-echo ""
-echo ""
-echo ""
 echo -e "[ \033[1m\033[96mpink\033[m ] Install dependencies --------------------------------------------------"
 ## WiringPi left Raspberry Pi OS; the community fork's release is pinned by its SHA-256.
 WIRINGPI_DEB=wiringpi_3.20_armhf.deb
@@ -83,7 +77,7 @@ if [ $platform == "osx" ];
     brew install cmake pkgconf portaudio
   else
     sudo apt-get update
-    sudo apt-get install -y cmake build-essential pkg-config portaudio19-dev libasound2-dev
+    sudo apt-get install -y git cmake build-essential pkg-config portaudio19-dev libasound2-dev
     if [ $platform == "linux-rpi" ];
       then
         wget -q $WIRINGPI_URL -O /tmp/$WIRINGPI_DEB
@@ -95,13 +89,8 @@ fi
 echo ""
 echo ""
 echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Install RaspAP --------------------------------------------------------"
-if [ $platform == "linux-rpi" ];
-  then
-#    wget -q https://git.io/vDr0i -O /tmp/raspap && bash /tmp/raspap
-#    new raspap source - other link doesn't work
-     wget -q https://git.io/voEUQ -O /tmp/raspap && bash /tmp/raspap
-fi
+echo -e "[ \033[1m\033[96mpink\033[m ] Update submodules -----------------------------------------------------"
+git submodule update --init --recursive
 
 echo ""
 echo ""
@@ -123,59 +112,33 @@ fi
 echo ""
 echo ""
 echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Build pink and install the binary and the daemon configuration file ---"
-rm -rf build
-mkdir build
-cd build
-if [ $1 == "no-ui" ]
+echo -e "[ \033[1m\033[96mpink\033[m ] Build pink, run the tests, install the binary and the service ---"
+
+## The C++17 build needs more than the Pi Zero's 512 MB; swap lives only as long as the build.
+BUILD_SWAP=/var/tmp/spink0-build.swap
+if [ $platform == "linux-rpi" ] && [ "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -lt 1000000 ];
   then
-    cmake -DCMAKE_BUILD_TYPE=Release -DUSE_PI_ZERO=OFF -DUSE_WEBSOCKET=ON -DJUST_INSTALL_CEREAL=ON ..
+    sudo fallocate -l 1G $BUILD_SWAP && sudo chmod 600 $BUILD_SWAP && sudo mkswap -q $BUILD_SWAP && sudo swapon $BUILD_SWAP
+    trap 'sudo swapoff $BUILD_SWAP; sudo rm -f $BUILD_SWAP' EXIT
+fi
+
+rm -rf build
+if [ "$1" == "no-ui" ]
+  then
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_PI_ZERO=OFF -DUSE_WEBSOCKET=ON -DJUST_INSTALL_CEREAL=ON
   else
     echo -e "[ \033[1m\033[96mpink\033[m ] Raspberry Pi Zero shield support is enabled ---------------------------"
-    cmake -DCMAKE_BUILD_TYPE=Release -DUSE_PI_ZERO=ON -DUSE_WEBSOCKET=OFF -DJUST_INSTALL_CEREAL=ON ..
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_PI_ZERO=ON -DUSE_WEBSOCKET=OFF
 fi
-make
-if [ $platform == "linux-rpi" ];
-  then
-    sudo make install
-    sudo update-rc.d pink defaults
-fi
-cd ..
+cmake --build build || exit -4
+ctest --test-dir build --output-on-failure || exit -5
 
-echo ""
-echo ""
-echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Install wlan mode switching script into systemctl's realms -------------"
-echo ""
 if [ $platform == "linux-rpi" ];
   then
-    sudo mkdir /opt/si
-    sudo mkdir /opt/si/modeswitch
-    sudo cp support/modeswitch/wlan-mode.sh /opt/si/modeswitch/.
-    sudo cp support/modeswitch/wlan-mode.service /etc/systemd/system/.
+    sudo cmake --install build
     sudo systemctl daemon-reload
-    sudo systemctl enable wlan-mode.service
-fi
-
-echo ""
-echo ""
-echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Update device configuration -------------------------------------------"
-if [ $platform == "linux-rpi" ];
-  then
-    sudo cp --backup=numbered support/hostapd.conf /etc/hostapd/.
-    sudo cp -r support/html/* /var/www/html/.
-    amixer set PCM 100%
-    sudo alsactl store
-fi
-
-echo ""
-echo ""
-echo ""
-echo -e "[ \033[1m\033[96mpink\033[m ] Optimize system configuration -----------------------------------------"
-if [ $platform == "linux-rpi" ];
-  then
-    echo -n performance | sudo tee /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+    sudo systemctl enable pinkd.service
+    sudo systemctl restart pinkd.service
 fi
 
 echo ""
@@ -183,7 +146,7 @@ echo ""
 echo ""
 if [ $platform == "linux-rpi" ];
   then
-    echo -e "[ \033[1m\033[96mpink\033[m ] Installation completed, please reboot now."
+    echo -e "[ \033[1m\033[96mpink\033[m ] Installation completed; pinkd is running (systemctl status pinkd)."
   else
     echo -e "[ \033[1m\033[96mpink\033[m ] Build completed"
 fi
