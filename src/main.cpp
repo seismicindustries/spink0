@@ -260,25 +260,27 @@ void logDropouts(ScopedLog& log_, const DropoutCounter::Report& report_)
 }
 
 /// Logs the clock timing of the last minute (see TimingDiagnostics): the largest steps
-/// between buffers, the lows longer than 1.25 pulse periods, and the steps of the buffers
-/// before the first of them.
+/// between buffers, the lost pulses, and the steps of the buffers before the first of them.
 void logTiming(ScopedLog& log_, const TimingDiagnostics::Report& report_)
 {
   std::string message = "clock timing in the last minute: largest host time step "
                         + std::to_string(report_.largestHostStepUs)
                         + " us, largest beat step " + std::to_string(report_.largestBeatStepUs)
-                        + " us, " + std::to_string(report_.longLows) + " long lows";
-  if (report_.longLows > 0)
+                        + " us, largest Link offset jump smoothed "
+                        + std::to_string(report_.largestOffsetJumpUs) + " us, "
+                        + std::to_string(report_.lostPulses) + " lost pulses";
+  if (report_.lostPulses > 0)
   {
-    message += ", longest " + std::to_string(report_.longestLowUs / 1000) + " ms";
+    message += ", longest pulse period "
+               + std::to_string(report_.longestPulsePeriodUs / 1000) + " ms";
   }
   log_.info(message.c_str());
   if (!report_.hasHistory)
   {
     return;
   }
-  std::string host = "before the first long low, host time steps (us, oldest first):";
-  std::string beat = "before the first long low, beat steps (us, oldest first):";
+  std::string host = "before the first lost pulse, host time steps (us, oldest first):";
+  std::string beat = "before the first lost pulse, beat steps (us, oldest first):";
   for (std::size_t i = 0; i < TimingDiagnostics::k_history; ++i)
   {
     host += " " + std::to_string(report_.hostStepsUs[i]);

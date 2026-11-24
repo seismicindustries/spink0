@@ -7,6 +7,7 @@
 
 #include "Engine.h"
 
+#include <algorithm>
 #include <cmath>
 
 // -------------------------------------------------------------------------------------------------
@@ -18,6 +19,14 @@ namespace pi
 
 using namespace ableton;
 
+namespace
+{
+/// A jump of Link's offset is let in over 90 s, about three of its 30 s measurements.
+const double k_offsetTimeConstantUs = 90e6;
+/// A larger jump is no measurement error (a session joined or reset) and passes at once.
+const double k_offsetPassAtOnceUs = 20e3;
+} // namespace
+
 // -------------------------------------------------------------------------------------------------
 
 Engine::Engine(Link& link)
@@ -28,8 +37,8 @@ Engine::Engine(Link& link)
   , m_engineDataLockFree(m_engineDataShared)
   , m_timeAtLastClick{}
   , m_timeAtLastReset{}
-  , m_phase(0.)
   , m_clockMultiplier(1.0)
+  , m_offsetFilter(k_offsetTimeConstantUs, k_offsetPassAtOnceUs)
 {
 }
 
@@ -195,20 +204,38 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   // Timeline modifications are complete, commit the results
   m_link.commitAudioSessionState(timeline);
 
+  if (engineData.resetBeatTime)
+  {
+    m_offsetFilter.reset();
+  }
+  const auto shift = m_offsetFilter.buffer(
+    hostTime, timeline.beatAtTime(hostTime, engineData.quantum), timeline.tempo());
+  // The pulse timers count in the shifted time too, so that a pulse keeps its length.
+  m_timeAtLastClick += shift - m_shift;
+  m_timeAtLastReset += shift - m_shift;
+  m_shift = shift;
+  const auto renderTime = hostTime + shift;
+
   m_timing.buffer(hostTime.count(),
-    timeline.beatAtTime(hostTime, engineData.quantum),
+    timeline.beatAtTime(renderTime, engineData.quantum),
     timeline.tempo(),
     1e6 * static_cast<double>(numSamples) / m_sampleRate);
 
+  if (engineData.resetBeatTime)
+  {
+    m_lastPulse = m_lastLoop = k_noStart;
+  }
   if (engineData.isPlaying)
   {
     // As long as the engine is playing, generate metronome clicks in
     // the buffer at the appropriate beats.
-    renderMetronomeIntoBuffer(timeline, engineData.quantum, hostTime, numSamples);
+    renderMetronomeIntoBuffer(timeline, engineData.quantum, renderTime, numSamples);
   }
   else
   {
-    m_clockLowSamples = 0; // a pulse cut short by stopping is no long low
+    m_samplesSincePulseStart = 0; // the pause before playing again loses no pulse
+    m_clockHigh = true;
+    m_lastPulse = m_lastLoop = k_noStart;
   }
 }
 
@@ -252,14 +279,32 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
 
   double pulseWrapFactor = 1.0 / (4.0 * m_clockMultiplier);
 
+  // Whole pulse periods and whole loops at time t; pulses keep the session's phase.
+  const auto pulseIndex = [&](microseconds t) {
+    return static_cast<std::int64_t>(
+      std::floor(timeline.beatAtTime(t, pulseWrapFactor) / pulseWrapFactor));
+  };
+  const auto loopIndex = [&](microseconds t) {
+    return static_cast<std::int64_t>(std::floor(timeline.beatAtTime(t, quantum) / quantum));
+  };
+  if (pulseWrapFactor != m_lastPulseWrapFactor)
+  {
+    m_lastPulse = k_noStart;
+    m_lastPulseWrapFactor = pulseWrapFactor;
+  }
+  if (quantum != m_lastQuantum)
+  {
+    m_lastLoop = k_noStart;
+    m_lastQuantum = quantum;
+  }
+
   for (std::size_t i = 0; i < numSamples; ++i)
   {
     double clockAmplitude = 1.;
     double resetAmplitude = 1.;
 
-    // Compute the host time for this sample and the last.
+    // Compute the host time for this sample.
     const auto hostTime = beginHostTime + microseconds(llround(i * microsPerSample));
-    const auto lastSampleHostTime = hostTime - microseconds(llround(microsPerSample));
 
     // Only emit clock pulses for positive beat magnitudes. Negative beat
     // magnitudes are count-in beats.
@@ -267,47 +312,84 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
     {
       auto clickDuration = duration<double>{(30.0 / timeline.tempo()) * pulseWrapFactor};
 
-      if (timeline.phaseAtTime(hostTime, pulseWrapFactor)
-          < timeline.phaseAtTime(lastSampleHostTime, pulseWrapFactor))
+      const auto sampleBefore = hostTime - microseconds(llround(microsPerSample));
+      if (m_lastPulse == k_noStart)
+      {
+        m_lastPulse = pulseIndex(sampleBefore);
+      }
+      if (m_lastLoop == k_noStart)
+      {
+        m_lastLoop = loopIndex(sampleBefore);
+      }
+      if (starts(pulseIndex(hostTime), m_lastPulse))
       {
         m_timeAtLastClick = hostTime;
+        m_inClockPulse = true;
       }
-
-      auto phase = timeline.phaseAtTime(hostTime, quantum);
-      if (phase < m_phase || phase == 0)
+      if (starts(loopIndex(hostTime), m_lastLoop))
       {
-        // reset!
         m_timeAtLastReset = hostTime;
+        m_inResetPulse = true;
       }
-      m_phase = phase;
 
       const auto secondsAfterClick = duration_cast<duration<double>>(hostTime - m_timeAtLastClick);
       const auto secondsAfterReset = duration_cast<duration<double>>(hostTime - m_timeAtLastReset);
+      m_inClockPulse = m_inClockPulse && secondsAfterClick < clickDuration;
+      m_inResetPulse = m_inResetPulse && secondsAfterReset < resetDuration;
 
-      if (secondsAfterClick < clickDuration)
+      if (m_inClockPulse)
       {
         clockAmplitude = -1.;
       }
-      if (secondsAfterReset < resetDuration)
+      if (m_inResetPulse)
       {
         resetAmplitude = -1.;
       }
+    }
+    else
+    {
+      m_lastPulse = m_lastLoop = k_noStart; // beat 0 starts a pulse and a loop
+      m_samplesSincePulseStart = 0;         // the count-in loses no pulse
     }
 
     m_bufferClock[i] = clockAmplitude;
     m_bufferReset[i] = resetAmplitude;
 
-    if (clockAmplitude < 0.)
-    {
-      ++m_clockLowSamples;
-    }
-    else if (m_clockLowSamples > 0)
+    const bool pulseStart = clockAmplitude < 0. && m_clockHigh;
+    m_clockHigh = clockAmplitude >= 0.;
+    if (pulseStart)
     {
       const double periodUs = 2e6 * (30.0 / timeline.tempo()) * pulseWrapFactor;
-      m_timing.lowEnded(static_cast<double>(m_clockLowSamples) * microsPerSample, periodUs);
-      m_clockLowSamples = 0;
+      if (m_samplesSincePulseStart > 0)
+      {
+        // Across a change of clock rate or tempo the gap may last up to the longer period.
+        m_timing.pulseStarted(static_cast<double>(m_samplesSincePulseStart) * microsPerSample,
+          std::max(periodUs, m_periodAtPulseStartUs));
+      }
+      m_samplesSincePulseStart = 0;
+      m_periodAtPulseStartUs = periodUs;
+    }
+    if (pulseStart || m_samplesSincePulseStart > 0)
+    {
+      ++m_samplesSincePulseStart;
     }
   }
+}
+
+// -------------------------------------------------------------------------------------------------
+
+bool Engine::starts(const std::int64_t index, std::int64_t& last)
+{
+  if (index > last)
+  {
+    last = index;
+    return true;
+  }
+  if (index < last - 1)
+  {
+    last = index;
+  }
+  return false;
 }
 
 // -------------------------------------------------------------------------------------------------

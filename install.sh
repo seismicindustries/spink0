@@ -135,6 +135,12 @@ ctest --test-dir build --output-on-failure || exit -5
 
 if [ $platform == "linux-rpi" ];
   then
+    ## An install from before pinkd.service left an init script, which would start a second pinkd.
+    if [ -e /etc/init.d/pink ]; then
+        sudo /etc/init.d/pink stop || true
+        sudo update-rc.d -f pink remove
+        sudo rm -f /etc/init.d/pink
+    fi
     sudo cmake --install build
     sudo systemctl daemon-reload
     sudo systemctl enable pinkd.service

@@ -7,9 +7,11 @@
 
 #pragma once
 
+#include "OffsetFilter.h"
 #include "TimingDiagnostics.h"
 
 #include <ableton/Link.hpp>
+#include <cstdint>
 #include <mutex>
 
 // -------------------------------------------------------------------------------------------------
@@ -57,7 +59,9 @@ public:
   /// Timing of the rendered clock since the previous call; see TimingDiagnostics.
   TimingDiagnostics::Report takeTimingReport()
   {
-    return m_timing.take();
+    auto report = m_timing.take();
+    report.largestOffsetJumpUs = m_offsetFilter.takeLargestJumpUs();
+    return report;
   }
 
 private:
@@ -75,6 +79,31 @@ private:
     std::chrono::microseconds beginHostTime,
     std::size_t numSamples);
 
+  /// @name Pulse and loop starts
+  ///
+  /// A pulse starts where the pulse index of the beat (whole pulse periods since beat 0)
+  /// passes the index of the last pulse started; the same for the loop index and the reset.
+  /// The index of the last start is kept across buffers, so that a start between two
+  /// buffers is kept when the second buffer's host time comes late. The host time filter
+  /// jitters by about ±130 µs a buffer, more than one sample.
+  /// @{
+
+  /// No start yet: the first sample takes the index of the sample before it.
+  static constexpr std::int64_t k_noStart = INT64_MIN;
+
+  /// Whether @p index starts a pulse after @p last, which it updates. An index one below
+  /// the last is jitter of a buffer's host time; further below, the timeline moved back.
+  static bool starts(std::int64_t index, std::int64_t& last);
+
+  std::int64_t m_lastPulse{k_noStart};
+  std::int64_t m_lastLoop{k_noStart};
+
+  /// The pulse period and loop length, in beats, that the indices above count in. A new
+  /// clock rate or loop length changes the scale of the index, and the count starts again.
+  double m_lastPulseWrapFactor{0.};
+  double m_lastQuantum{0.};
+  /// @}
+
   ableton::Link& m_link;
   double m_sampleRate;
   Latency m_outputLatency;
@@ -84,12 +113,23 @@ private:
   Data m_engineDataLockFree;
   std::chrono::microseconds m_timeAtLastClick;
   std::chrono::microseconds m_timeAtLastReset;
-  double m_phase;
+  /// A pulse ends once and stays ended until the next start: a buffer whose host time comes
+  /// early would otherwise move back inside the pulse just ended for a sample or two.
+  bool m_inClockPulse{false};
+  bool m_inResetPulse{false};
   std::mutex m_engineDataGuard;
   double m_clockMultiplier;
 
   TimingDiagnostics m_timing;
-  std::size_t m_clockLowSamples{0}; ///< length of the current low of the clock output
+  std::size_t m_samplesSincePulseStart{0}; ///< 0 until the first pulse start since playing
+  double m_periodAtPulseStartUs{0.};       ///< the pulse period when the last pulse started
+  bool m_clockHigh{true};                  ///< the clock output of the last sample
+
+  /// @name Smoothing of Link's offset jumps (see OffsetFilter)
+  /// @{
+  OffsetFilter m_offsetFilter;
+  std::chrono::microseconds m_shift{0}; ///< added to host times when rendering
+  /// @}
 };
 
 // -------------------------------------------------------------------------------------------------

@@ -1,4 +1,119 @@
-# spink0
-![Pic of the PCB with Panel and displayboard](http://seismic.industries/wp-content/uploads/2019/11/spink0_mk1_pcb_small.jpg)
+# SPinkZ
 
-This repository contains the source code and the schematics for an Ableton Link to clock/reset converter.
+A Eurorack module that turns Ableton Link into clock and reset. It runs on a Raspberry Pi
+Zero W and follows the tempo and phase of a Link session: Live, or any other Link app on the
+same network.
+
+This repository holds the source code and the schematics. It continues seismic industries'
+spink0, which builds on Vincenzo Pacella's pink-0.
+
+Changes over spink0:
+
+- Ableton Link 4.1.1 (was 1.0.0 from 2016), C++17, pink-0's later fixes merged in.
+- Raspberry Pi OS Trixie Lite with Linux 6.18 (was a 2018 PREEMPT_RT image); setup script,
+  systemd service.
+- Stock kernel, no realtime threads (was PREEMPT_RT, four SCHED_RR input threads, `nice -20`).
+- No lost pulses (was up to one every 3 minutes) and no extra resets.
+- The reset starts on the same sample as its clock pulse (was 91 µs late).
+- Link's offset updates every 30 s are smoothed (were jumps of up to 3 ms).
+- The audio stream recovers by itself after a stall; a restart keeps the play state.
+- Buttons act on the push, debounced; the encoder steps once per detent (was once per two).
+- CPU load at rest about 13 % of the core (was about 50 %).
+- Lost pulses and audio dropouts logged once a minute; host tests.
+
+## Outputs
+
+- **Clock:** a square wave locked to the session's beat, half a period on and half off. The
+  clock rate counts in 16th notes: 1 gives 16ths (4 pulses a beat), 1/4 one pulse a beat,
+  and the list runs from 1/64 to 128.
+- **Reset:** a 20 ms pulse at the start of each loop, together with that loop's first clock
+  pulse. The loop length is set in beats.
+
+Both outputs come from the Pi's PWM audio on GPIO18 and GPIO13, computed sample by sample at
+11025 Hz, so the edges fall on a 90.7 µs grid.
+
+## Controls
+
+- **Run button:** a push starts or stops the outputs. With other peers in the session, the
+  clock starts at the session's next loop start; alone, it starts at once. The module always
+  powers up stopped; a restart of the software keeps the play state.
+- **Encoder:** turning changes the value on the current page: the tempo in steps of 0.25 BPM
+  (for the whole Link session), the loop length in steps of 0.25 beats, the clock rate
+  through its list.
+- **Encoder button:** a push moves to the next page: tempo, length, clock rate (LED `ppqn`),
+  number of peers (`nP`).
+
+## Setting up a module
+
+1. Flash Raspberry Pi OS Lite, 32-bit (Trixie), with Raspberry Pi Imager. In its settings,
+   set a hostname, a user, SSH with a public key, and the WiFi network with its country.
+2. Log in over SSH and get the code:
+   ```
+   sudo apt-get install -y git
+   git clone https://github.com/efluon/SPinkZ.git
+   cd SPinkZ
+   ```
+3. Set up the system once, then reboot:
+   ```
+   sudo support/setup-pi.sh
+   sudo reboot
+   ```
+   `setup-pi.sh` switches on the PWM audio on GPIO18/13 and the full UART on GPIO14 for the
+   MIDI out jack, removes the serial console, switches Bluetooth off and makes the PWM audio
+   ALSA's default device. Running it again changes nothing.
+4. Build, test and install:
+   ```
+   cd SPinkZ
+   ./install.sh
+   ```
+   This takes about an hour on a Pi Zero. `install.sh` installs the dependencies (WiringPi
+   3.20 from its release, checked by its SHA-256), builds with a temporary 1 GB swap file,
+   runs the tests, and installs `pinkd` with the systemd service `pinkd.service`.
+
+## Running
+
+- `systemctl status pinkd` and `journalctl -u pinkd`. Once a minute `pinkd` logs the
+  timing of its clock, with the number of lost pulses, and, after a minute with audio
+  dropouts, their count.
+- systemd restarts `pinkd` when its audio stream has stopped for 10 s and reopening it has
+  not helped.
+- The Pi Zero has a single core: an SSH login can cause audio dropouts. Keep sessions short
+  while the clock matters.
+
+## Network
+
+Link finds its peers on the local network. The module and Live must be on the same network,
+and the network must let its clients reach each other; many public networks do not. The
+module uses NetworkManager, so a network is added with
+`sudo nmcli --ask device wifi connect <SSID>`.
+
+## Not done yet
+
+- MIDI clock on the MIDI out jack. The hardware is there (GPIO14).
+- Link's start/stop sync.
+- Switching between WiFi networks and an access point on the module. The mode-switch
+  scripts in `support/modeswitch` were written for an older OS and are not installed.
+
+## Development
+
+On a Mac with Homebrew, `./install.sh` installs cmake, pkgconf and PortAudio, then builds
+and runs the tests. The tests alone:
+
+```
+cmake --build build --target pink_tests && ./build/pink_tests
+```
+
+## Hardware
+
+`hardware/` holds pink-0's board files and the spink0 boards in `hardware/spink0_adaption`
+(`060_spink0_MB`, `060_spink0_DB`).
+
+## Credits and licences
+
+- pink-0: Vincenzo Pacella (shaduzlabs). The software is under the MIT licence
+  (`LICENSE-SW`).
+- spink0: seismic industries, Raffael Segmueller and Lukas Preisig (`contributors.txt`).
+- The hardware is under Creative Commons Attribution-NonCommercial-ShareAlike 3.0
+  (`LICENSE-HW`).
+- Ableton Link (`modules/link`) has its own licence, GPLv2 or later, or a proprietary licence
+  from Ableton (`modules/link/LICENSE.md`).
