@@ -6,7 +6,13 @@
 ##########      #############################################################
 shaduzlabs.com #####*/
 
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
+#include <string>
+#include <thread>
 #include <tuple>
 
 #ifdef __linux__
@@ -18,12 +24,17 @@ shaduzlabs.com #####*/
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <syslog.h>
 #include <unistd.h>
+
+#include <cstddef>
 
 #endif // __linux__
 
 #include "Audio.h"
+#include "AudioWatchdog.h"
 #include "Pink.h"
 
 #include "ui/UserInterfaceNone.h"
@@ -38,20 +49,27 @@ shaduzlabs.com #####*/
 
 //--------------------------------------------------------------------------------------------------
 
-#ifdef __linux__
+namespace
+{
 
-int pidFilehandle;
+/// Set by SIGTERM and SIGINT. The main loop ends on it; pinkd then switches the module's
+/// LEDs and display off and ends with std::_Exit, without running destructors. Link's
+/// threads call back into Pink and its listeners until Link itself is destroyed, which
+/// happens last, so a regular teardown would let them reach members already destroyed.
+volatile std::sig_atomic_t g_stopRequested = 0;
 
-#endif // __linux__
+extern "C" void requestStop(int /*sig*/)
+{
+  g_stopRequested = 1;
+}
+
+} // namespace
 
 //--------------------------------------------------------------------------------------------------
 
 #ifdef __linux__
 
-void daemonShutdown()
-{
-  close(pidFilehandle);
-}
+int pidFilehandle;
 
 #endif // __linux__
 
@@ -65,12 +83,6 @@ void signalHandler(int sig)
   {
     case SIGHUP:
       syslog(LOG_WARNING, "Received SIGHUP signal.");
-      break;
-    case SIGINT:
-    case SIGTERM:
-      syslog(LOG_INFO, "Daemon exiting");
-      daemonShutdown();
-      exit(EXIT_SUCCESS);
       break;
     default:
       syslog(LOG_WARNING, "Unhandled signal %s", strsignal(sig));
@@ -116,8 +128,6 @@ static void daemonize(const char* runDir_, const char* pidFile_)
 
   /* Signals to handle */
   sigaction(SIGHUP, &newSigAction, NULL);  /* catch hangup signal */
-  sigaction(SIGTERM, &newSigAction, NULL); /* catch term signal */
-  sigaction(SIGINT, &newSigAction, NULL);  /* catch interrupt signal */
 
   /* Fork off the parent process */
   pid = fork();
@@ -235,6 +245,119 @@ public:
 using namespace sl;
 using namespace sl::pi;
 
+/// Logs the audio dropouts of the last minute, if there were any.
+void logDropouts(ScopedLog& log_, const DropoutCounter::Report& report_)
+{
+  if (report_.underflows == 0 && report_.late == 0)
+  {
+    return;
+  }
+  const std::string message = "audio dropouts in the last minute: "
+                              + std::to_string(report_.underflows) + " underflows, "
+                              + std::to_string(report_.late) + " late callbacks, longest gap "
+                              + std::to_string(report_.longestGap.count() / 1000) + " ms";
+  log_.info(message.c_str());
+}
+
+/// Logs the clock timing of the last minute (see TimingDiagnostics): the largest steps
+/// between buffers, the lows longer than 1.25 pulse periods, and the steps of the buffers
+/// before the first of them.
+void logTiming(ScopedLog& log_, const TimingDiagnostics::Report& report_)
+{
+  std::string message = "clock timing in the last minute: largest host time step "
+                        + std::to_string(report_.largestHostStepUs)
+                        + " us, largest beat step " + std::to_string(report_.largestBeatStepUs)
+                        + " us, " + std::to_string(report_.longLows) + " long lows";
+  if (report_.longLows > 0)
+  {
+    message += ", longest " + std::to_string(report_.longestLowUs / 1000) + " ms";
+  }
+  log_.info(message.c_str());
+  if (!report_.hasHistory)
+  {
+    return;
+  }
+  std::string host = "before the first long low, host time steps (us, oldest first):";
+  std::string beat = "before the first long low, beat steps (us, oldest first):";
+  for (std::size_t i = 0; i < TimingDiagnostics::k_history; ++i)
+  {
+    host += " " + std::to_string(report_.hostStepsUs[i]);
+    beat += " " + std::to_string(report_.beatStepsUs[i]);
+  }
+  log_.info(host.c_str());
+  log_.info(beat.c_str());
+}
+
+/// Sends a state line to systemd's notification socket (the sd_notify protocol) when pinkd
+/// runs under systemd; does nothing otherwise. A path starting with '@' names an abstract
+/// socket.
+void notifySystemd(const char* state_)
+{
+#ifdef __linux__
+  const char* path = std::getenv("NOTIFY_SOCKET");
+  if (path == nullptr || (path[0] != '/' && path[0] != '@'))
+  {
+    return;
+  }
+  sockaddr_un address{};
+  const std::size_t length = std::strlen(path);
+  if (length >= sizeof(address.sun_path))
+  {
+    return;
+  }
+  address.sun_family = AF_UNIX;
+  std::memcpy(address.sun_path, path, length);
+  if (address.sun_path[0] == '@')
+  {
+    address.sun_path[0] = '\0';
+  }
+  const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (fd < 0)
+  {
+    return;
+  }
+  sendto(fd,
+    state_,
+    std::strlen(state_),
+    MSG_NOSIGNAL,
+    reinterpret_cast<const sockaddr*>(&address),
+    static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + length));
+  close(fd);
+#else
+  std::ignore = state_;
+#endif
+}
+
+/// Reopens the audio stream when the watchdog says it has stopped. A failure is logged only
+/// on the first attempt, so a stream that stays stopped does not fill the log every second.
+void watchAudio(ScopedLog& log_, Pink& pink_, AudioWatchdog::Action action_)
+{
+  using Action = AudioWatchdog::Action;
+  if (action_ == Action::recovered)
+  {
+    log_.info("audio stream running again");
+  }
+  if (action_ != Action::reopen && action_ != Action::retry)
+  {
+    return;
+  }
+  if (action_ == Action::reopen)
+  {
+    log_.info("audio stream stopped, no callback for 2 s; reopening it");
+  }
+  try
+  {
+    pink_.restartAudio();
+  }
+  catch (const std::exception& e)
+  {
+    if (action_ == Action::reopen)
+    {
+      log_.exception(e);
+    }
+  }
+}
+
 int main(int argc_, char* argv_[])
 {
   ScopedLog log;
@@ -244,6 +367,8 @@ int main(int argc_, char* argv_[])
   {
     daemonize("/tmp/", "/var/run/pinkd.pid");
   }
+  std::signal(SIGTERM, requestStop);
+  std::signal(SIGINT, requestStop);
 
   try
   {
@@ -260,20 +385,47 @@ int main(int argc_, char* argv_[])
 #endif
 
     log.info("daemon running");
+    if (pink->isPlaying())
+    {
+      log.info("playing, as before the restart");
+    }
 
-    while (true)
+    AudioWatchdog watchdog;
+    auto nextCheck = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    auto nextReport = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    while (g_stopRequested == 0)
     {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= nextCheck)
+      {
+        nextCheck = now + std::chrono::seconds(1); // after a stall, one check, not a burst
+        watchAudio(log, *pink, watchdog.check(pink->audioCallbacks()));
+        if (watchdog.running())
+        {
+          notifySystemd("WATCHDOG=1"); // without it, systemd restarts pinkd (WatchdogSec=)
+        }
+      }
+      if (now >= nextReport)
+      {
+        nextReport += std::chrono::minutes(1);
+        logDropouts(log, pink->takeAudioDropouts());
+        logTiming(log, pink->takeTimingReport());
+      }
     }
+
+#ifdef UI_USE_RASPBERRY_PI_ZERO
+    zero.switchOff();
+#endif
+    log.info("daemon terminated");
+    std::_Exit(EXIT_SUCCESS); // no destructors, see g_stopRequested
   }
   catch (const std::exception& e)
   {
     log.exception(e);
+    log.info("daemon terminated");
+    return EXIT_FAILURE; // so that systemd restarts it (Restart=on-failure)
   }
-
-  log.info("daemon terminated");
-
-  return 0;
 }
 
 //--------------------------------------------------------------------------------------------------

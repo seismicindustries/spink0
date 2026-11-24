@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "TimingDiagnostics.h"
+
 #include <ableton/Link.hpp>
 #include <mutex>
 
@@ -52,6 +54,12 @@ public:
 
   void process(const std::chrono::microseconds hostTime, std::size_t numSamples);
 
+  /// Timing of the rendered clock since the previous call; see TimingDiagnostics.
+  TimingDiagnostics::Report takeTimingReport()
+  {
+    return m_timing.take();
+  }
+
 private:
   struct Data
   {
@@ -79,6 +87,9 @@ private:
   double m_phase;
   std::mutex m_engineDataGuard;
   double m_clockMultiplier;
+
+  TimingDiagnostics m_timing;
+  std::size_t m_clockLowSamples{0}; ///< length of the current low of the clock output
 };
 
 // -------------------------------------------------------------------------------------------------

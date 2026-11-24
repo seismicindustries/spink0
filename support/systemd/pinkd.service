@@ -1,6 +1,8 @@
 [Unit]
 Description=spink0: Ableton Link to clock and reset
 After=sound.target
+# Never stop restarting: without pinkd the module has no clock.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -11,6 +13,14 @@ ExecStartPre=-/usr/bin/amixer -q -c Headphones sset PCM 100%
 ExecStart=/usr/sbin/pinkd no-daemon
 Restart=on-failure
 RestartSec=2
+# pinkd reports once a second while audio callbacks arrive. Ten seconds without a report,
+# when reopening the stream has not helped, restart it.
+WatchdogSec=10
+WatchdogSignal=SIGKILL
+NotifyAccess=main
+# The play state, in RAM: kept across a restart of pinkd, gone after power-on.
+RuntimeDirectory=pinkd
+RuntimeDirectoryPreserve=restart
 
 [Install]
 WantedBy=multi-user.target

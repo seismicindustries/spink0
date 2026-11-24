@@ -172,7 +172,8 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
 {
   const auto engineData = pullEngineData();
 
-  auto timeline = m_link.captureAppSessionState();
+  // The app session state lags behind audio commits until Link's io thread runs.
+  auto timeline = m_link.captureAudioSessionState();
 
   // Clear the buffer
   std::fill(m_bufferClock.begin(), m_bufferClock.end(), 0.);
@@ -194,11 +195,20 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   // Timeline modifications are complete, commit the results
   m_link.commitAudioSessionState(timeline);
 
+  m_timing.buffer(hostTime.count(),
+    timeline.beatAtTime(hostTime, engineData.quantum),
+    timeline.tempo(),
+    1e6 * static_cast<double>(numSamples) / m_sampleRate);
+
   if (engineData.isPlaying)
   {
     // As long as the engine is playing, generate metronome clicks in
     // the buffer at the appropriate beats.
     renderMetronomeIntoBuffer(timeline, engineData.quantum, hostTime, numSamples);
+  }
+  else
+  {
+    m_clockLowSamples = 0; // a pulse cut short by stopping is no long low
   }
 }
 
@@ -286,6 +296,17 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
 
     m_bufferClock[i] = clockAmplitude;
     m_bufferReset[i] = resetAmplitude;
+
+    if (clockAmplitude < 0.)
+    {
+      ++m_clockLowSamples;
+    }
+    else if (m_clockLowSamples > 0)
+    {
+      const double periodUs = 2e6 * (30.0 / timeline.tempo()) * pulseWrapFactor;
+      m_timing.lowEnded(static_cast<double>(m_clockLowSamples) * microsPerSample, periodUs);
+      m_clockLowSamples = 0;
+    }
   }
 }
 

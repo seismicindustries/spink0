@@ -13,6 +13,7 @@
 #include <ableton/Link.hpp>
 
 #include "Audio.h"
+#include "PlayStateFile.h"
 
 // -------------------------------------------------------------------------------------------------
 
@@ -60,6 +61,18 @@ public:
 
   std::size_t numPeers() const;
 
+  /// Audio dropouts since the previous call.
+  DropoutCounter::Report takeAudioDropouts();
+
+  /// See Audio::callbackCount().
+  std::uint32_t audioCallbacks() const;
+
+  /// See Audio::restart(). The play state is kept.
+  void restartAudio();
+
+  /// See Engine::takeTimingReport().
+  TimingDiagnostics::Report takeTimingReport();
+
   class Listener
   {
   public:
@@ -97,6 +110,7 @@ private:
 
   ableton::Link m_link;
   Audio m_audio;
+  PlayStateFile m_playState;
 
   Listeners m_listeners;
 };

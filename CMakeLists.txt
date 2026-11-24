@@ -177,7 +177,7 @@ set(
     ${src_ui_none_SRCS}
 )
 
-add_library( pink_engine STATIC src/Engine.cpp src/Engine.h )
+add_library( pink_engine STATIC src/Engine.cpp src/Engine.h src/DropoutCounter.h src/AudioWatchdog.h src/PlayStateFile.h src/TimingDiagnostics.h src/Debouncer.h src/QuadratureDecoder.h )
 target_include_directories( pink_engine PUBLIC src )
 target_link_libraries( pink_engine PUBLIC Ableton::Link )
 
@@ -213,7 +213,7 @@ endif()
 
 if(PINK_BUILD_TESTS)
   enable_testing()
-  add_executable( pink_tests tests/EngineTest.cpp )
+  add_executable( pink_tests tests/EngineTest.cpp tests/DropoutCounterTest.cpp tests/AudioWatchdogTest.cpp tests/PlayStateFileTest.cpp tests/TimingDiagnosticsTest.cpp tests/DebouncerTest.cpp tests/QuadratureDecoderTest.cpp )
   target_include_directories( pink_tests PRIVATE ${PINK_ROOT_DIR}/tests/third_party/catch )
   target_link_libraries( pink_tests PRIVATE pink_engine )
   add_test( NAME pink_tests COMMAND pink_tests )

@@ -79,7 +79,10 @@ namespace pi
 
 // -------------------------------------------------------------------------------------------------
 
-Pink::Pink(double tempo_, double length_, double clockMultiplier_) : m_link(tempo_), m_audio(m_link)
+Pink::Pink(double tempo_, double length_, double clockMultiplier_)
+  : m_link(tempo_)
+  , m_audio(m_link)
+  , m_playState(PlayStateFile::fromEnvironment())
 {
   for (unsigned i = 0; i < k_clockMultipliers.size(); ++i)
   {
@@ -112,6 +115,11 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_) : m_link(temp
   setLoopLength(length_);
 
   m_audio.engine().setClockMultiplier(k_clockMultipliers[m_currentClockMultiplier].value);
+
+  if (m_playState.load())
+  {
+    m_audio.engine().startPlaying();
+  }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -140,6 +148,7 @@ void Pink::setEnabled(bool enabled_)
     if (!m_link.isEnabled() && m_audio.engine().isPlaying())
     {
       m_audio.engine().stopPlaying();
+      m_playState.save(false);
       listener->runStatusChanged(m_audio.engine().isPlaying());
     }
   }
@@ -164,6 +173,7 @@ void Pink::togglePlay()
   {
     m_audio.engine().startPlaying();
   }
+  m_playState.save(!playing);
 
   for (const auto& l : m_listeners)
   {
@@ -181,6 +191,34 @@ void Pink::togglePlay()
 bool Pink::isPlaying()
 {
   return m_audio.engine().isPlaying();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+DropoutCounter::Report Pink::takeAudioDropouts()
+{
+  return m_audio.takeDropouts();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+std::uint32_t Pink::audioCallbacks() const
+{
+  return m_audio.callbackCount();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Pink::restartAudio()
+{
+  m_audio.restart();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+TimingDiagnostics::Report Pink::takeTimingReport()
+{
+  return m_audio.engine().takeTimingReport();
 }
 
 // -------------------------------------------------------------------------------------------------

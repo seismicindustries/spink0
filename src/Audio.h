@@ -7,7 +7,12 @@
 
 #pragma once
 
+#include "DropoutCounter.h"
 #include "Engine.h"
+
+#include <atomic>
+#include <cstdint>
+
 #include <ableton/platforms/Config.hpp>
 #include <ableton/link/HostTimeFilter.hpp>
 
@@ -31,6 +36,23 @@ public:
     return m_engine;
   }
 
+  /// Dropouts since the previous call.
+  DropoutCounter::Report takeDropouts()
+  {
+    return m_dropouts.take();
+  }
+
+  /// Number of audio callbacks so far; wraps.
+  std::uint32_t callbackCount() const
+  {
+    return m_callbacks.load(std::memory_order_relaxed);
+  }
+
+  /// Closes the stream, whatever state PortAudio left it in, and opens and starts a new one.
+  /// The host time filter starts over, because the sample count no longer runs with the
+  /// host clock across the gap. Throws when the new stream cannot be opened or started.
+  void restart();
+
 private:
   static int audioCallbackPA(const void* inputBuffer,
     void* outputBuffer,
@@ -40,16 +62,19 @@ private:
     void* userData);
 
   void initialize();
-  void uninitialize();
+  void openStream();
+  void closeStream();
   void start();
-  void stop();
 
   ableton::link::HostTimeFilter<ableton::link::platform::Clock> m_hostTimeFilter;
+  ableton::link::platform::Clock m_clock;
 
   Engine m_engine;
   double m_sampleTime;
+  DropoutCounter m_dropouts;
+  std::atomic<std::uint32_t> m_callbacks{0};
 
-  PaStream* m_stream;
+  PaStream* m_stream{nullptr};
 };
 
 // -------------------------------------------------------------------------------------------------

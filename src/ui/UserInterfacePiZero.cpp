@@ -7,6 +7,7 @@
 
 #include "ui/UserInterfacePiZero.h"
 
+#include <chrono>
 #include <cmath>
 #include <sstream>
 
@@ -31,6 +32,10 @@ const unsigned kPinBtnEncoder{22}; // BCM 6
 const unsigned kPinBtnRun{21};     // BCM 5
 
 const unsigned kDisplayRefreshPeriodUs{500};
+
+/// A button must stay open this long before its next press counts; the module's buttons
+/// bounce for up to 1 ms on release (measured 2026-11-20).
+const std::chrono::microseconds kButtonReleaseSettle{20000};
 unsigned kDisplayNumSegments{8};
 unsigned kDisplayNumDigits{4};
 
@@ -62,10 +67,6 @@ const uint8_t kDisplayFontData[] = {
 #define PUD_OFF 0
 #define PUD_DOWN 1
 #define PUD_UP 2
-#define INT_EDGE_SETUP 0
-#define INT_EDGE_FALLING 1
-#define INT_EDGE_RISING 2
-#define INT_EDGE_BOTH 3
 
 void wiringPiSetup()
 {
@@ -107,17 +108,9 @@ void pullUpDnControl(int pin_, int cfg_)
 
 // -------------------------------------------------------------------------------------------------
 
-int digitalRead(int pin_)
+int digitalRead(int /*pin_*/)
 {
-  std::cout << "Reading from Pin #" << pin_ << std::endl;
-  return 0;
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void wiringPiISR(int pin_, int mode_, void (*fn_)(void))
-{
-  std::cout << "Pin #" << pin_ << " interrupt mode " << mode_ << std::endl;
+  return 1; // inputs open; the display thread reads them on every pass
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -172,23 +165,12 @@ namespace pi
 
 // -------------------------------------------------------------------------------------------------
 
-// wiringPi only allows to set an ISR handler through a void pointer, a proper solution would be to
-// fork the repository at https://git.drogon.net/?p=wiringPi and change wiringPiISR so that it could
-// take a std::function as third argument, but for the time being we'll live with the horrible
-// global variable below. Don't you dare creating more than one instance of this class (would that
-// make any sense, BTW?)
-UserInterfacePiZero* pInstance;
-
-// -------------------------------------------------------------------------------------------------
-
 UserInterfacePiZero::UserInterfacePiZero(std::shared_ptr<Pink> pink_)
   : UserInterface(pink_)
-  , m_threadDisplay(&UserInterfacePiZero::hardwareIO, this)
+  , m_runButton(kButtonReleaseSettle)
+  , m_encoderButton(kButtonReleaseSettle)
   , m_displayState(DisplayState::tempo)
-  , m_lastEncoderValue(0)
 {
-  pInstance = this;
-
   wiringPiSetup();
 
   // setup leds
@@ -205,14 +187,9 @@ UserInterfacePiZero::UserInterfacePiZero(std::shared_ptr<Pink> pink_)
   pullUpDnControl(kPinEncoderB, PUD_UP);
   pullUpDnControl(kPinBtnEncoder, PUD_UP);
 
-  wiringPiISR(kPinEncoderA, INT_EDGE_BOTH, encoderHandler);
-  wiringPiISR(kPinEncoderB, INT_EDGE_BOTH, encoderHandler);
-  wiringPiISR(kPinBtnEncoder, INT_EDGE_BOTH, encoderButtonHandler);
-
   // setup "run" button
   pullUpDnControl(kPinBtnRun, PUD_UP);
   pinMode(kPinBtnRun, INPUT);
-  wiringPiISR(kPinBtnRun, INT_EDGE_BOTH, runButtonHandler);
 
   // setup display
   for (unsigned i = 0; i < kDisplayNumSegments; i++)
@@ -231,19 +208,35 @@ UserInterfacePiZero::UserInterfacePiZero(std::shared_ptr<Pink> pink_)
   m_engineTempo = m_pink->tempo();
   m_engineLoopLength = m_pink->loopLength();
   m_engineClockMultiplier = m_pink->clockMultiplierLabel();
+  m_engineRunning = m_pink->isPlaying();
 
   registerCallbacks();
+
+  // Started last: the thread uses the display members and the pins set up above.
+  m_threadDisplay = std::thread(&UserInterfacePiZero::hardwareIO, this);
 }
 
 // -------------------------------------------------------------------------------------------------
 
 UserInterfacePiZero::~UserInterfacePiZero()
 {
+  switchOff();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void UserInterfacePiZero::switchOff()
+{
   m_running.store(false);
   if (m_threadDisplay.joinable())
   {
     m_threadDisplay.join();
   }
+  for (const auto led : {Led::tempo, Led::length, Led::ppqn, Led::running})
+  {
+    setLed(led, false);
+  }
+  writeToDisplay(kDisplayNumDigits, ' ', false); // no digit selected
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -455,19 +448,21 @@ void UserInterfacePiZero::hardwareIO()
 
   while (m_running)
   {
-    bool expected = true;
-    if (!m_updateUI.compare_exchange_strong(expected, false))
+    readInputs();
+    if (m_updateUI.exchange(false))
     {
       updateUI();
     }
     std::string displayString;
+    bool showDot = false;
     {
       std::lock_guard<std::mutex> lock(m_mtxDisplay);
       displayString = m_displayString;
+      showDot = m_displayShowDot;
     }
 
-    writeToDisplay(
-      currentDigit, m_displayString[currentDigit], m_displayShowDot && currentDigit == 2);
+    const char digit = currentDigit < displayString.size() ? displayString[currentDigit] : ' ';
+    writeToDisplay(currentDigit, digit, showDot && currentDigit == 2);
     currentDigit = (currentDigit + 1) % kDisplayNumDigits;
 
 
@@ -559,77 +554,27 @@ void UserInterfacePiZero::setLed(Led led_, bool state_)
 
 // -------------------------------------------------------------------------------------------------
 
-void UserInterfacePiZero::encoderHandler()
+void UserInterfacePiZero::readInputs()
 {
-  int msb = digitalRead(kPinEncoderA);
-  int lsb = digitalRead(kPinEncoderB);
-  int encoded = (msb << 1) | lsb;
+  using namespace std::chrono;
+  const auto now = duration_cast<microseconds>(steady_clock::now().time_since_epoch());
 
-  if (encoded == 0b00)
+  // The buttons close to ground; the pull-ups hold them high when open.
+  if (m_runButton.sample(digitalRead(kPinBtnRun) == LOW, now))
   {
-    if (pInstance->m_lastEncoderValue == 0b01)
-    {
-      pInstance->encoderChanged(true, pInstance->m_encoderButtonPressed);
-    }
-    else if (pInstance->m_lastEncoderValue == 0b10)
-    {
-      pInstance->encoderChanged(false, pInstance->m_encoderButtonPressed);
-    }
+    runButtonPressed();
+  }
+  if (m_encoderButton.sample(digitalRead(kPinBtnEncoder) == LOW, now))
+  {
+    encoderButtonPressed();
   }
 
-  pInstance->m_lastEncoderValue = encoded;
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void UserInterfacePiZero::runButtonHandler()
-{
-  bool pressed = digitalRead(kPinBtnRun) == HIGH;
-  bool expected = !pressed;
-  if (!pInstance->m_runButtonPressed.compare_exchange_strong(expected, pressed))
+  const int step
+    = m_encoder.sample(digitalRead(kPinEncoderA) == HIGH, digitalRead(kPinEncoderB) == HIGH);
+  if (step != 0)
   {
-    return;
+    encoderChanged(step > 0, m_encoderButton.pressed());
   }
-  auto debounce = [pressed]() {
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    if ((digitalRead(kPinBtnRun) == HIGH) == pressed)
-    {
-      if (pressed)
-      {
-        pInstance->runButtonPressed();
-      }
-
-      pInstance->m_runButtonPressed = pressed;
-    }
-  };
-
-  pInstance->m_runButtonDebouncer = std::async(std::launch::async, debounce);
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void UserInterfacePiZero::encoderButtonHandler()
-{
-  bool pressed = digitalRead(kPinBtnEncoder) == HIGH;
-  bool expected = !pressed;
-  if (!pInstance->m_encoderButtonPressed.compare_exchange_strong(expected, pressed))
-  {
-    return;
-  }
-  auto debounce = [pressed]() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    if ((digitalRead(kPinBtnEncoder) == HIGH) == pressed)
-    {
-      if (pressed)
-      {
-        pInstance->encoderButtonPressed();
-      }
-      pInstance->m_encoderButtonPressed = pressed;
-    }
-  };
-
-  pInstance->m_encoderButtonDebouncer = std::async(std::launch::async, debounce);
 }
 
 // -------------------------------------------------------------------------------------------------

@@ -7,11 +7,13 @@
 
 #pragma once
 
-#include <future>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
 
+#include "Debouncer.h"
+#include "QuadratureDecoder.h"
 #include "UserInterface.h"
 
 // -------------------------------------------------------------------------------------------------
@@ -45,6 +47,10 @@ public:
   UserInterfacePiZero(std::shared_ptr<Pink> /*pink_*/);
   ~UserInterfacePiZero() override;
 
+  /// Stops the display thread and switches the LEDs and the display off. The pins keep
+  /// their levels after the process ends, so pinkd calls this before it exits.
+  void switchOff();
+
   void statusChanged(bool /*enabled_*/) override
   {
   }
@@ -68,17 +74,18 @@ private:
   void updateUI();
   void setLed(Led /*led_*/, bool /*state_*/);
 
-  static void encoderHandler();
-  static void runButtonHandler();
-  static void encoderButtonHandler();
+  /// Polls the encoder and the buttons; called by the display thread on every pass.
+  void readInputs();
 
   std::atomic_bool m_updateUI{true};
   std::atomic_bool m_running{true};
 
-  std::future<void> m_runButtonDebouncer;
-  std::future<void> m_encoderButtonDebouncer;
-  std::atomic_bool m_runButtonPressed{false};
-  std::atomic_bool m_encoderButtonPressed{false};
+  /// @name Inputs, display thread only
+  /// @{
+  Debouncer m_runButton;
+  Debouncer m_encoderButton;
+  QuadratureDecoder m_encoder;
+  /// @}
 
   std::thread m_threadDisplay;
   std::mutex m_mtxDisplay;
@@ -86,7 +93,6 @@ private:
   bool m_displayShowDot{false};
 
   DisplayState m_displayState;
-  unsigned m_lastEncoderValue;
 
   std::atomic_bool m_engineRunning{false};
   std::size_t m_numPeers{0};

@@ -8,6 +8,7 @@
 #include "Audio.h"
 
 #include <chrono>
+#include <cmath>
 #include <stdexcept>
 
 // -------------------------------------------------------------------------------------------------
@@ -20,6 +21,10 @@ const double k_sampleRate{44100.};
 const double k_sampleRate{11025.};
 #endif
 const std::size_t k_bufferSize{256};
+
+/// A callback later than two buffers after the previous one counts as late.
+const std::chrono::microseconds k_lateCallback{
+  llround(2. * 1e6 * static_cast<double>(k_bufferSize) / k_sampleRate)};
 }
 // -------------------------------------------------------------------------------------------------
 
@@ -30,7 +35,10 @@ namespace pi
 
 // -------------------------------------------------------------------------------------------------
 
-Audio::Audio(ableton::Link& link) : m_engine(link), m_sampleTime(0.)
+Audio::Audio(ableton::Link& link)
+  : m_engine(link)
+  , m_sampleTime(0.)
+  , m_dropouts(k_lateCallback)
 {
   m_engine.setSampleRate(k_sampleRate);
   m_engine.setBufferSize(k_bufferSize);
@@ -49,8 +57,8 @@ Audio::Audio(ableton::Link& link) : m_engine(link), m_sampleTime(0.)
 
 Audio::~Audio()
 {
-  stop();
-  uninitialize();
+  closeStream();
+  Pa_Terminate();
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -61,13 +69,17 @@ int Audio::audioCallbackPA(const void* /*inputBuffer*/,
   void* outputBuffer,
   unsigned long inNumFrames,
   const PaStreamCallbackTimeInfo* /*timeInfo*/,
-  PaStreamCallbackFlags /*statusFlags*/,
+  PaStreamCallbackFlags statusFlags,
   void* userData)
 {
   using namespace std::chrono;
   float* buffer = static_cast<float*>(outputBuffer);
   Audio& platform = *static_cast<Audio*>(userData);
   Engine& engine = platform.m_engine;
+
+  platform.m_callbacks.fetch_add(1, std::memory_order_relaxed);
+  platform.m_dropouts.callback(
+    platform.m_clock.micros(), (statusFlags & paOutputUnderflow) != 0);
 
   const auto hostTime = platform.m_hostTimeFilter.sampleTimeToHostTime(platform.m_sampleTime);
 
@@ -98,6 +110,13 @@ void Audio::initialize()
     throw std::runtime_error("Could not initialize Audio Engine (" + std::to_string(result) + ")");
   };
 
+  openStream();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Audio::openStream()
+{
   PaStreamParameters outputParameters;
   outputParameters.device = Pa_GetDefaultOutputDevice();
   if (outputParameters.device == paNoDevice)
@@ -112,7 +131,7 @@ void Audio::initialize()
   outputParameters.hostApiSpecificStreamInfo = NULL;
   m_engine.setOutputLatency(
     std::chrono::microseconds(llround(outputParameters.suggestedLatency * 1.0e6)));
-  result = Pa_OpenStream(&m_stream,
+  const PaError result = Pa_OpenStream(&m_stream,
     NULL,
     &outputParameters,
     m_engine.sampleRate(),
@@ -134,19 +153,28 @@ void Audio::initialize()
 
 // -------------------------------------------------------------------------------------------------
 
-void Audio::uninitialize()
+/// Abort, not stop: a stop waits for the queued buffers to play, which never happens when
+/// the device has stalled. Both calls fail when PortAudio has stopped the stream itself;
+/// the stream is closed either way, so their errors are ignored.
+void Audio::closeStream()
 {
-  PaError result = Pa_CloseStream(m_stream);
-  if (result)
+  if (m_stream != nullptr)
   {
-    throw std::runtime_error("Could not close Audio Stream. (" + std::to_string(result) + ")");
+    Pa_AbortStream(m_stream);
+    Pa_CloseStream(m_stream);
+    m_stream = nullptr;
   }
-  Pa_Terminate();
+}
 
-  if (!m_stream)
-  {
-    throw std::runtime_error("No valid audio stream.");
-  }
+// -------------------------------------------------------------------------------------------------
+
+void Audio::restart()
+{
+  closeStream();
+  m_hostTimeFilter.reset();
+  m_sampleTime = 0.;
+  openStream();
+  start();
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -157,22 +185,6 @@ void Audio::start()
   if (result)
   {
     throw std::runtime_error("Could not start Audio Stream. (" + std::to_string(result) + ")");
-  }
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void Audio::stop()
-{
-  if (m_stream == nullptr)
-  {
-    return;
-  }
-
-  PaError result = Pa_StopStream(m_stream);
-  if (result)
-  {
-    throw std::runtime_error("Could not stop Audio Stream. (" + std::to_string(result) + ")");
   }
 }
 
