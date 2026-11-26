@@ -259,6 +259,35 @@ void logDropouts(ScopedLog& log_, const DropoutCounter::Report& report_)
   log_.info(message.c_str());
 }
 
+/// Logs one second of the first minute after a stream start: the dropouts, the steps of the
+/// clock's timing (see TimingDiagnostics), how the output time settles (see
+/// StartDiagnostics), and Link's peers.
+void logStart(ScopedLog& log_,
+  std::chrono::microseconds sinceStart_,
+  const DropoutCounter::Report& dropouts_,
+  const TimingDiagnostics::Report& timing_,
+  const StartDiagnostics::Report& start_,
+  std::size_t peers_)
+{
+  std::string message = "stream start +" + std::to_string(sinceStart_.count() / 1000) + " ms: "
+                        + std::to_string(dropouts_.underflows) + " underflows, "
+                        + std::to_string(dropouts_.late) + " late callbacks, longest gap "
+                        + std::to_string(dropouts_.longestGap.count() / 1000)
+                        + " ms; host time step "
+                        + std::to_string(timing_.largestHostStepUs) + " us, beat step "
+                        + std::to_string(timing_.largestBeatStepUs) + " us, offset jump smoothed "
+                        + std::to_string(timing_.largestOffsetJumpUs) + " us, "
+                        + std::to_string(timing_.lostPulses) + " lost pulses; filter error "
+                        + std::to_string(start_.largestFilterErrorUs) + " us; ";
+  if (start_.dacBuffers > 0)
+  {
+    message += "DAC delay minus output latency " + std::to_string(start_.dacDifferenceMinUs)
+               + " to " + std::to_string(start_.dacDifferenceMaxUs) + " us; ";
+  }
+  message += std::to_string(peers_) + " peers";
+  log_.info(message.c_str());
+}
+
 /// Logs the clock timing of the last minute (see TimingDiagnostics): the largest steps
 /// between buffers, the lost pulses, and the steps of the buffers before the first of them.
 void logTiming(ScopedLog& log_, const TimingDiagnostics::Report& report_)
@@ -395,10 +424,19 @@ int main(int argc_, char* argv_[])
     AudioWatchdog watchdog;
     auto nextCheck = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     auto nextReport = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    auto nextStartReport = std::chrono::steady_clock::now();
     while (g_stopRequested == 0)
     {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       const auto now = std::chrono::steady_clock::now();
+      if (pink->updateOutputHold())
+      {
+        const std::string message = "outputs released "
+                                    + std::to_string(pink->sinceAudioStart().count() / 1000)
+                                    + " ms after the stream start, "
+                                    + std::to_string(pink->numPeers()) + " peers";
+        log.info(message.c_str());
+      }
       if (now >= nextCheck)
       {
         nextCheck = now + std::chrono::seconds(1); // after a stall, one check, not a burst
@@ -408,7 +446,15 @@ int main(int argc_, char* argv_[])
           notifySystemd("WATCHDOG=1"); // without it, systemd restarts pinkd (WatchdogSec=)
         }
       }
-      if (now >= nextReport)
+      // The first minute after a stream start is logged once a second.
+      if (now >= nextStartReport && pink->sinceAudioStart() < std::chrono::minutes(1))
+      {
+        nextStartReport = now + std::chrono::seconds(1);
+        nextReport = now + std::chrono::minutes(1);
+        logStart(log, pink->sinceAudioStart(), pink->takeAudioDropouts(),
+          pink->takeTimingReport(), pink->takeStartDiagnostics(), pink->numPeers());
+      }
+      else if (now >= nextReport)
       {
         nextReport += std::chrono::minutes(1);
         logDropouts(log, pink->takeAudioDropouts());

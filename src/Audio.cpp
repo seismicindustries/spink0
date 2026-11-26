@@ -68,7 +68,7 @@ Audio::~Audio()
 int Audio::audioCallbackPA(const void* /*inputBuffer*/,
   void* outputBuffer,
   unsigned long inNumFrames,
-  const PaStreamCallbackTimeInfo* /*timeInfo*/,
+  const PaStreamCallbackTimeInfo* timeInfo,
   PaStreamCallbackFlags statusFlags,
   void* userData)
 {
@@ -78,14 +78,30 @@ int Audio::audioCallbackPA(const void* /*inputBuffer*/,
   Engine& engine = platform.m_engine;
 
   platform.m_callbacks.fetch_add(1, std::memory_order_relaxed);
-  platform.m_dropouts.callback(
-    platform.m_clock.micros(), (statusFlags & paOutputUnderflow) != 0);
+  const auto now = platform.m_clock.micros();
+  const bool underflow = (statusFlags & paOutputUnderflow) != 0;
+  platform.m_dropouts.callback(now, underflow);
+  if (underflow)
+  {
+    platform.m_callbacksAtUnderflow.store(
+      platform.m_callbacks.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    platform.m_dacTimeFilter.reset(); // the frames since play later than the line says
+  }
 
-  const auto hostTime = platform.m_hostTimeFilter.sampleTimeToHostTime(platform.m_sampleTime);
-
+  // PortAudio gives the DAC time on its own clock; its delay counts from this callback.
+  const bool hasDacTime = timeInfo != nullptr && timeInfo->currentTime > 0.;
+  const auto dacDelay = hasDacTime
+    ? microseconds(llround(1e6 * (timeInfo->outputBufferDacTime - timeInfo->currentTime)))
+    : engine.outputLatency();
+  const auto dacTime = now + dacDelay;
+  const auto bufferBeginAtOutput =
+    platform.m_dacTimeFilter.outputTime(platform.m_sampleTime, dacTime.count());
   platform.m_sampleTime += inNumFrames;
 
-  const auto bufferBeginAtOutput = hostTime + engine.outputLatency();
+  platform.m_startDiagnostics.buffer(
+    static_cast<std::int32_t>((bufferBeginAtOutput - dacTime).count()),
+    hasDacTime ? static_cast<std::int32_t>((dacDelay - engine.outputLatency()).count())
+               : StartDiagnostics::k_noDacTime);
 
   engine.process(bufferBeginAtOutput, inNumFrames);
 
@@ -171,7 +187,7 @@ void Audio::closeStream()
 void Audio::restart()
 {
   closeStream();
-  m_hostTimeFilter.reset();
+  m_dacTimeFilter.reset();
   m_sampleTime = 0.;
   openStream();
   start();
@@ -179,8 +195,22 @@ void Audio::restart()
 
 // -------------------------------------------------------------------------------------------------
 
+std::chrono::microseconds Audio::sinceUnderflow() const
+{
+  const auto callbacks = m_callbacks.load(std::memory_order_relaxed)
+                         - m_callbacksAtUnderflow.load(std::memory_order_relaxed);
+  const double bufferUs = 1e6 * static_cast<double>(k_bufferSize) / k_sampleRate;
+  return std::chrono::microseconds(llround(static_cast<double>(callbacks) * bufferUs));
+}
+
+// -------------------------------------------------------------------------------------------------
+
+/// Every stream start holds the outputs; Pink releases them once the start has settled
+/// (see StartHold).
 void Audio::start()
 {
+  m_engine.holdOutputs();
+  m_streamStart = m_clock.micros();
   PaError result = Pa_StartStream(m_stream);
   if (result)
   {

@@ -213,7 +213,7 @@ endif()
 
 if(PINK_BUILD_TESTS)
   enable_testing()
-  add_executable( pink_tests tests/main.cpp tests/EngineTest.cpp tests/DropoutCounterTest.cpp tests/AudioWatchdogTest.cpp tests/PlayStateFileTest.cpp tests/TimingDiagnosticsTest.cpp tests/DebouncerTest.cpp tests/QuadratureDecoderTest.cpp tests/OffsetFilterTest.cpp )
+  add_executable( pink_tests tests/main.cpp tests/EngineTest.cpp tests/DropoutCounterTest.cpp tests/AudioWatchdogTest.cpp tests/PlayStateFileTest.cpp tests/TimingDiagnosticsTest.cpp tests/DebouncerTest.cpp tests/QuadratureDecoderTest.cpp tests/OffsetFilterTest.cpp tests/StartDiagnosticsTest.cpp tests/StartHoldTest.cpp tests/DacTimeFilterTest.cpp )
   target_include_directories( pink_tests PRIVATE ${PINK_ROOT_DIR}/tests/third_party/catch )
   target_link_libraries( pink_tests PRIVATE pink_engine )
   # The tests build at -O1: at -O3 they take over 40 minutes on the Pi Zero.

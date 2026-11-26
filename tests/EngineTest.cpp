@@ -466,3 +466,51 @@ TEST_CASE("A tempo request equal to the current tempo keeps an offset jump smoot
     }
   }
 }
+
+TEST_CASE("Held outputs stay idle, and released they open at the next loop start", "[Engine]")
+{
+  PlayingEngine p(1.);
+  p.engine.holdOutputs();
+  auto r = render(p.engine, p.t0, 0, 1.5);
+  const std::size_t held = r.clock.size();
+  CHECK(std::all_of(r.clock.begin(), r.clock.end(), [](double v) { return v == 1.; }));
+  CHECK(std::all_of(r.reset.begin(), r.reset.end(), [](double v) { return v == 1.; }));
+
+  p.engine.releaseOutputs();
+  const auto after = render(p.engine, p.t0, held, 2. * kQuantum);
+  r.clock.insert(r.clock.end(), after.clock.begin(), after.clock.end());
+  r.reset.insert(r.reset.end(), after.reset.begin(), after.reset.end());
+
+  // The first pulse out is loop 1's first, at beat 4, with its reset.
+  const auto clock = pulseStarts(r.clock);
+  const auto reset = pulseStarts(r.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  CHECK(std::abs(static_cast<double>(clock[0]) - kQuantum * kSamplesPerBeat) <= 1.);
+  CHECK(reset[0] == clock[0]);
+  CHECK(countBefore(clock, 2. * kQuantum - 0.125) == 16);
+}
+
+TEST_CASE("Outputs held while playing resume at the next loop start, no pulse counted lost",
+  "[Engine]")
+{
+  PlayingEngine p(1.);
+  auto r = render(p.engine, p.t0, 0, 5.);
+  p.engine.holdOutputs();
+  const auto heldPart = render(p.engine, p.t0, r.clock.size(), 2.);
+  const std::size_t released = r.clock.size() + heldPart.clock.size();
+  CHECK(pulseStarts(heldPart.clock).empty());
+  p.engine.takeTimingReport();
+
+  p.engine.releaseOutputs();
+  const auto after = render(p.engine, p.t0, released, kQuantum);
+  const auto clock = pulseStarts(after.clock);
+  const auto reset = pulseStarts(after.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  // Loop 2 starts at beat 8.
+  CHECK(std::abs(static_cast<double>(released + clock[0]) - 2. * kQuantum * kSamplesPerBeat)
+        <= 1.);
+  CHECK(reset[0] == clock[0]);
+  CHECK(p.engine.takeTimingReport().lostPulses == 0);
+}

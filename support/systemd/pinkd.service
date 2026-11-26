@@ -11,6 +11,9 @@ ExecStartPre=-/bin/sh -c 'echo performance > /sys/devices/system/cpu/cpu0/cpufre
 # The pulse amplitude at the jacks scales with the PWM card's volume.
 ExecStartPre=-/usr/bin/amixer -q -c Headphones sset PCM 100%
 ExecStart=/usr/sbin/pinkd no-daemon
+# GPIO18/13 boot as outputs, high: the jacks idle (config.txt). Once the stream runs and
+# plays the idle level, they carry PWM0 and PWM1; after 10 s without a running stream, too.
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 100); do grep -q RUNNING /proc/asound/Headphones/pcm0p/sub0/status && break; sleep 0.1; done; /usr/bin/pinctrl set 18 a5; /usr/bin/pinctrl set 13 a0'
 Restart=on-failure
 RestartSec=2
 # pinkd reports once a second while audio callbacks arrive. Ten seconds without a report,

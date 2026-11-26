@@ -216,6 +216,33 @@ void Pink::restartAudio()
 
 // -------------------------------------------------------------------------------------------------
 
+StartDiagnostics::Report Pink::takeStartDiagnostics()
+{
+  return m_audio.takeStartDiagnostics();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+bool Pink::updateOutputHold()
+{
+  if (!m_startHold.release(
+        m_audio.sinceStreamStart(), m_audio.sinceUnderflow(), m_link.numPeers()))
+  {
+    return false;
+  }
+  m_audio.engine().releaseOutputs();
+  return true;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+std::chrono::microseconds Pink::sinceAudioStart() const
+{
+  return m_audio.sinceStreamStart();
+}
+
+// -------------------------------------------------------------------------------------------------
+
 TimingDiagnostics::Report Pink::takeTimingReport()
 {
   return m_audio.engine().takeTimingReport();

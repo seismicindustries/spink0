@@ -32,11 +32,19 @@ Changes over spink0:
 Both outputs come from the Pi's PWM audio on GPIO18 and GPIO13, computed sample by sample at
 11025 Hz, so the edges fall on a 90.7 µs grid.
 
+At power-on both jacks sit at the pulse level for about a second, until the Pi's firmware
+drives these pins; from then on they stay idle until the outputs start. The pull-ups under
+Hardware remove that second.
+
 ## Controls
 
 - **Run button:** a push starts or stops the outputs. With other peers in the session, the
   clock starts at the session's next loop start; alone, it starts at once. The module always
   powers up stopped; a restart of the software keeps the play state.
+- **After the software starts** (at power-on, after a restart, after the audio stream was
+  reopened), both outputs stay idle for 30 s while Link joins the session and the audio
+  output settles. A push of run in that time, and a restart that keeps the play state, start
+  the outputs at the first loop start after it, with the reset and the clock together.
 - **Encoder:** turning changes the value on the current page: the tempo in steps of 0.25 BPM
   (for the whole Link session), the loop length in steps of 0.25 beats, the clock rate
   through its list.
@@ -60,7 +68,9 @@ Both outputs come from the Pi's PWM audio on GPIO18 and GPIO13, computed sample 
    ```
    `setup-pi.sh` switches on the PWM audio on GPIO18/13 and the full UART on GPIO14 for the
    MIDI out jack, removes the serial console, switches Bluetooth off and makes the PWM audio
-   ALSA's default device. Running it again changes nothing.
+   ALSA's default device. It keeps GPIO18/13 high while the Pi boots, so that the jacks stay
+   idle (pinkd switches them to PWM once its audio runs), and turns cloud-init off after
+   the first boot. Running it again changes nothing.
 4. Build, test and install:
    ```
    cd SPinkZ
@@ -107,6 +117,23 @@ cmake --build build --target pink_tests && ./build/pink_tests
 
 `hardware/` holds pink-0's board files and the spink0 boards in `hardware/spink0_adaption`
 (`060_spink0_MB`, `060_spink0_DB`).
+
+### Pull-ups on the PWM pins
+
+Each output is driven by a PWM pin of the Pi through a transistor: a low pin gives the pulse
+level at the jack. For about a second after power-on, until the firmware drives these pins
+high, they are inputs pulled low, so both jacks sit at the pulse level and a connected clock
+or reset input sees a rising edge. A pull-up on each pin keeps the jacks idle while the pins
+are inputs.
+
+Solder one resistor of 4.7k to 10k from each PWM pin of header J1 to 3.3 V, on the underside
+of the main board (sketch: `hardware/spink0_adaption/060_spink0_MB/pullups_bottom.svg`):
+
+- pin 12 (GPIO18, the clock output) to pin 17 (3.3 V),
+- pin 33 (GPIO13, the reset output) to pin 17.
+
+Pin 17 carries the Pi's 3.3 V through the header and has no trace on the main board; pin 1
+is 3.3 V too. Connect the pull-ups to 3.3 V only: 5 V on a GPIO pin can destroy the Pi.
 
 ## Credits and licences
 

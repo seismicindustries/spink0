@@ -5,7 +5,11 @@
 ##
 ## - PWM audio on GPIO18/13: the board's clock and reset outputs. The firmware
 ##   switches the analog output off on boards without an audio jack (the Zero),
-##   so cmdline.txt switches it back on.
+##   so cmdline.txt switches it back on. A low pin gives the pulse level at the jack, so
+##   the pins boot as outputs driven high (the jacks idle); pinkd.service switches them to
+##   PWM once its stream runs.
+## - cloud-init off once the first boot is done: on every later boot it costs about 48 s
+##   before pinkd starts.
 ## - The full UART (PL011) on GPIO14 at MIDI rate; Bluetooth gives it up.
 ## - No serial console, so boot messages never reach the MIDI out jack.
 ## - ALSA's default device is the PWM audio card, not HDMI.
@@ -31,13 +35,19 @@ if ! grep -q '^# spink0 begin' "$CONFIG"; then
 # spink0 begin
 [all]
 dtparam=audio=on
-dtoverlay=pwm-2chan,pin=18,func=2,pin2=13,func2=4
+gpio=13,18=op,dh
 enable_uart=1
 dtoverlay=disable-bt
 dtoverlay=midi-uart0
 # spink0 end
 EOF
   echo "config.txt: spink0 block added (backup: $CONFIG.spink0-backup)"
+fi
+
+## A spink0 block that still routes the pins to PWM at boot gets the gpio line instead.
+if grep -q '^dtoverlay=pwm-2chan,pin=18,func=2,pin2=13,func2=4$' "$CONFIG"; then
+  sed -i 's/^dtoverlay=pwm-2chan,pin=18,func=2,pin2=13,func2=4$/gpio=13,18=op,dh/' "$CONFIG"
+  echo "config.txt: GPIO18/13 boot high, pinkd.service switches them to PWM"
 fi
 
 ## cmdline.txt is a single line; drop the serial console from it.
@@ -72,5 +82,11 @@ ctl.!default {
 }
 EOF
 echo "asound.conf: default device is the Headphones card"
+
+## cloud-init provisions the first boot only.
+if [ -d /etc/cloud ] && [ ! -e /etc/cloud/cloud-init.disabled ]; then
+  touch /etc/cloud/cloud-init.disabled
+  echo "cloud-init: off from the next boot on (delete /etc/cloud/cloud-init.disabled to undo)"
+fi
 
 echo "setup-pi.sh: done, reboot now"

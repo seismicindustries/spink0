@@ -14,6 +14,7 @@
 
 #include "Audio.h"
 #include "PlayStateFile.h"
+#include "StartHold.h"
 
 // -------------------------------------------------------------------------------------------------
 
@@ -70,6 +71,16 @@ public:
   /// See Audio::restart(). The play state is kept.
   void restartAudio();
 
+  /// See StartDiagnostics.
+  StartDiagnostics::Report takeStartDiagnostics();
+
+  /// Releases the outputs held at a stream start once the start has settled (see
+  /// StartHold). Main loop, every few ms; true when it released them.
+  bool updateOutputHold();
+
+  /// Time since the audio stream was last started.
+  std::chrono::microseconds sinceAudioStart() const;
+
   /// See Engine::takeTimingReport().
   TimingDiagnostics::Report takeTimingReport();
 
@@ -111,6 +122,7 @@ private:
   ableton::Link m_link;
   Audio m_audio;
   PlayStateFile m_playState;
+  StartHold m_startHold;
 
   Listeners m_listeners;
 };

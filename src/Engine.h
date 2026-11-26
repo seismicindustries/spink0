@@ -34,6 +34,16 @@ public:
   void stopPlaying();
   bool isPlaying() const;
 
+  /// @name Output hold
+  ///
+  /// While held, both outputs stay at their idle level; the pulse and loop counts go on.
+  /// Released, the outputs open at the next loop start, so that the first pulse out comes
+  /// with its reset. Main thread; the audio thread takes it with its next buffer.
+  /// @{
+  void holdOutputs();
+  void releaseOutputs();
+  /// @}
+
   std::size_t bufferSize() const;
   void setBufferSize(std::size_t size);
 
@@ -71,6 +81,7 @@ private:
     bool resetBeatTime;
     bool isPlaying;
     double quantum;
+    bool holdOutputs;
   };
 
   Data pullEngineData();
@@ -117,6 +128,8 @@ private:
   /// early would otherwise move back inside the pulse just ended for a sample or two.
   bool m_inClockPulse{false};
   bool m_inResetPulse{false};
+  bool m_holdOutputs{false}; ///< the hold, as the current buffer took it
+  bool m_outputsOpen{true};  ///< false from a hold until the next loop start after its release
   std::mutex m_engineDataGuard;
   double m_clockMultiplier;
 

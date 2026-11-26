@@ -33,7 +33,7 @@ Engine::Engine(Link& link)
   : m_link(link)
   , m_sampleRate(44100.)
   , m_outputLatency{}
-  , m_engineDataShared({0., false, false, 4.})
+  , m_engineDataShared({0., false, false, 4., false})
   , m_engineDataLockFree(m_engineDataShared)
   , m_timeAtLastClick{}
   , m_timeAtLastReset{}
@@ -64,6 +64,22 @@ void Engine::stopPlaying()
 bool Engine::isPlaying() const
 {
   return m_engineDataShared.isPlaying;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Engine::holdOutputs()
+{
+  std::lock_guard<std::mutex> lock(m_engineDataGuard);
+  m_engineDataShared.holdOutputs = true;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Engine::releaseOutputs()
+{
+  std::lock_guard<std::mutex> lock(m_engineDataGuard);
+  m_engineDataShared.holdOutputs = false;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -225,6 +241,11 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   {
     m_lastPulse = m_lastLoop = k_noStart;
   }
+  m_holdOutputs = engineData.holdOutputs;
+  if (m_holdOutputs)
+  {
+    m_outputsOpen = false;
+  }
   if (engineData.isPlaying)
   {
     // As long as the engine is playing, generate metronome clicks in
@@ -253,11 +274,13 @@ Engine::Data Engine::pullEngineData()
 
     m_engineDataLockFree.isPlaying = m_engineDataShared.isPlaying;
     m_engineDataLockFree.quantum = m_engineDataShared.quantum;
+    m_engineDataLockFree.holdOutputs = m_engineDataShared.holdOutputs;
 
     m_engineDataGuard.unlock();
   }
   engineData.isPlaying = m_engineDataLockFree.isPlaying;
   engineData.quantum = m_engineDataLockFree.quantum;
+  engineData.holdOutputs = m_engineDataLockFree.holdOutputs;
 
   return engineData;
 }
@@ -330,6 +353,7 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
       {
         m_timeAtLastReset = hostTime;
         m_inResetPulse = true;
+        m_outputsOpen = m_outputsOpen || !m_holdOutputs;
       }
 
       const auto secondsAfterClick = duration_cast<duration<double>>(hostTime - m_timeAtLastClick);
@@ -337,11 +361,11 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
       m_inClockPulse = m_inClockPulse && secondsAfterClick < clickDuration;
       m_inResetPulse = m_inResetPulse && secondsAfterReset < resetDuration;
 
-      if (m_inClockPulse)
+      if (m_inClockPulse && m_outputsOpen)
       {
         clockAmplitude = -1.;
       }
-      if (m_inResetPulse)
+      if (m_inResetPulse && m_outputsOpen)
       {
         resetAmplitude = -1.;
       }
@@ -355,6 +379,10 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
     m_bufferClock[i] = clockAmplitude;
     m_bufferReset[i] = resetAmplitude;
 
+    if (!m_outputsOpen)
+    {
+      m_samplesSincePulseStart = 0; // the hold loses no pulse
+    }
     const bool pulseStart = clockAmplitude < 0. && m_clockHigh;
     m_clockHigh = clockAmplitude >= 0.;
     if (pulseStart)
