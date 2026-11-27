@@ -9,48 +9,68 @@
 
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <sstream>
-
-#ifdef __arm__
-#include <wiringPi.h>
-#else
-#include <iostream>
-#endif
+#include <vector>
 
 // -------------------------------------------------------------------------------------------------
 
 namespace
 {
-const unsigned kPinLedLength{9};   // BCM 3
-const unsigned kPinLedTempo{28};   // BCM 20(wPI28) instead of 14 (wPI15) - raffi-luki
-const unsigned kPinLedPPQN{8};     // BCM 2
-const unsigned kPinLedRunning{11}; // BCM 7
-
-const unsigned kPinEncoderA{24};   // BCM 19
-const unsigned kPinEncoderB{27};   // BCM 16
-const unsigned kPinBtnEncoder{22}; // BCM 6
-const unsigned kPinBtnRun{21};     // BCM 5
-
 const unsigned kDisplayRefreshPeriodUs{500};
+
+/// A pass of the display thread later than this after the previous one counts as late: twice
+/// the refresh period.
+const std::chrono::microseconds kDisplayLatePass{1000};
 
 /// A button must stay open this long before its next press counts; the module's buttons
 /// bounce for up to 1 ms on release (measured 2026-11-20).
 const std::chrono::microseconds kButtonReleaseSettle{20000};
-unsigned kDisplayNumSegments{8};
-unsigned kDisplayNumDigits{4};
+const unsigned kDisplayNumSegments{8};
+const unsigned kDisplayNumDigits{4};
 
-const unsigned kPinDisplaySegments[] = {10 /*BCM8*/,
-  6 /*BCM25*/,
-  12 /*BCM10*/,
-  0 /*BCM17*/,
-  13 /*BCM9*/,
-  4 /*BCM23*/,
-  7 /*BCM4*/,
-  2 /*BCM27*/};
-const unsigned kPinDisplayDigits[] = {14 /*BCM11*/, 5 /*BCM24*/, 3 /*BCM22*/, 16 /*BCM15*/};
+/// GPIO18/13 boot as outputs, high: the jacks idle. They go to the PWM once the DAC plays
+/// pinkd's own samples: the ALSA buffer holds 3 periods, so after twice that many callbacks.
+const std::uint32_t kCallbacksBeforePwm{6};
 
-const unsigned kPinPWM1{1};  // BCM 18
-const unsigned kPinPWM2{23}; // BCM 13
+/// @name The module's pins, by BCM number
+/// @{
+const unsigned kPinLedLength{3};
+const unsigned kPinLedTempo{20}; // BCM 20 instead of 14 - raffi-luki
+const unsigned kPinLedPPQN{2};
+const unsigned kPinLedRunning{7};
+
+const unsigned kPinEncoderA{19};
+const unsigned kPinEncoderB{16};
+const unsigned kPinBtnEncoder{6};
+const unsigned kPinBtnRun{5};
+
+const unsigned kPinDisplaySegments[] = {8, 25, 10, 17, 9, 23, 4, 27};
+const unsigned kPinDisplayDigits[] = {11, 24, 22, 15};
+
+/// The clock and reset outputs: PWM0 on alternate function 5, PWM1 on alternate function 0.
+const unsigned kPinPwmClock{18};
+const unsigned kPinPwmReset{13};
+
+/// The buttons and the encoder, in the order readInputs() takes them.
+const unsigned kInputs[] = {kPinBtnRun, kPinBtnEncoder, kPinEncoderA, kPinEncoderB};
+/// @}
+
+/// The steady clock, as Debouncer and SoftShutdown count time.
+std::chrono::microseconds steadyNow()
+{
+  using namespace std::chrono;
+  return duration_cast<microseconds>(steady_clock::now().time_since_epoch());
+}
+
+/// The LEDs, the display's segments and its digits.
+std::vector<unsigned> outputLines()
+{
+  std::vector<unsigned> lines{kPinLedLength, kPinLedTempo, kPinLedPPQN, kPinLedRunning};
+  lines.insert(lines.end(), std::begin(kPinDisplaySegments), std::end(kPinDisplaySegments));
+  lines.insert(lines.end(), std::begin(kPinDisplayDigits), std::end(kPinDisplayDigits));
+  return lines;
+}
 
 const uint8_t kDisplayFontData[] = {
 #include "Font7Seg.h"
@@ -58,77 +78,25 @@ const uint8_t kDisplayFontData[] = {
 
 // -------------------------------------------------------------------------------------------------
 
-#ifndef __arm__
-
-#define LOW 0
-#define HIGH 1
-#define INPUT 0
-#define OUTPUT 1
-#define PUD_OFF 0
-#define PUD_DOWN 1
-#define PUD_UP 2
-
-void wiringPiSetup()
+/// Selects digit @p digit_ (none when it is kDisplayNumDigits or more) and shows @p c_ on it,
+/// with one call into the kernel for all of the display's lines.
+inline void writeToDisplay(sl::pi::GpioLines& gpio_, unsigned digit_, char c_, bool dot_)
 {
-  std::cout << "wirintPiSetup()" << std::endl;
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void digitalWrite(int pin_, int value_)
-{
-  std::cout << "Pin #" << pin_ << " set to " << (value_ > 0 ? "HIGH" : "LOW") << std::endl;
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void pinMode(int pin_, int mode_)
-{
-  std::cout << "Pin #" << pin_ << " configured as " << (mode_ > 0 ? "OUTPUT" : "INPUT")
-            << std::endl;
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void pinModeAlt(int pin_, int alt_)
-{
-  std::cout << "Pin #" << pin_ << " configured as alt function " << alt_ << std::endl;
-}
-
-// -------------------------------------------------------------------------------------------------
-
-void pullUpDnControl(int pin_, int cfg_)
-{
-  if (cfg_ > 0)
-  {
-    std::cout << "Pin #" << pin_ << " pull-" << (cfg_ == PUD_UP ? "up" : "down") << " enabled"
-              << std::endl;
-  }
-}
-
-// -------------------------------------------------------------------------------------------------
-
-int digitalRead(int /*pin_*/)
-{
-  return 1; // inputs open; the display thread reads them on every pass
-}
-
-// -------------------------------------------------------------------------------------------------
-
-#endif
-
-inline void writeToDisplay(unsigned digit_, char c_, bool dot_)
-{
+  unsigned lines[kDisplayNumDigits + kDisplayNumSegments];
+  bool high[kDisplayNumDigits + kDisplayNumSegments];
+  std::size_t count = 0;
   for (unsigned i = 0; i < kDisplayNumDigits; i++)
   {
 // raffimod - low und high vertauschen
 //  digitalWrite(kPinDisplayDigits[i], (i == digit_ ? LOW : HIGH));
-    digitalWrite(kPinDisplayDigits[i], (i == digit_ ? HIGH : LOW));
+    lines[count] = kPinDisplayDigits[i];
+    high[count++] = i == digit_;
   }
 
   uint8_t charNum = static_cast<uint8_t>(c_);
   if ((charNum != 32 && charNum < 45) || charNum > 90)
   {
+    gpio_.set(lines, high, count);
     return;
   }
 
@@ -138,7 +106,8 @@ inline void writeToDisplay(unsigned digit_, char c_, bool dot_)
     {
 // raffimod - von LOW auf HIGH umgestellt wegen bubbledisplay replacement ACSA02
 //    digitalWrite(kPinDisplaySegments[i], LOW);
-      digitalWrite(kPinDisplaySegments[i], HIGH);
+      lines[count] = kPinDisplaySegments[i];
+      high[count++] = true;
     }
   }
   else
@@ -148,9 +117,11 @@ inline void writeToDisplay(unsigned digit_, char c_, bool dot_)
     {
 // raffimod - von LOW auf HIGH umgestellt wegen bubbledisplay replacement ACSA02
 //    digitalWrite(kPinDisplaySegments[i], ((charData & (1 << i)) > 0) ? HIGH : LOW);
-      digitalWrite(kPinDisplaySegments[i], ((charData & (1 << i)) > 0) ? LOW : HIGH);
+      lines[count] = kPinDisplaySegments[i];
+      high[count++] = (charData & (1 << i)) == 0;
     }
   }
+  gpio_.set(lines, high, count);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -167,43 +138,12 @@ namespace pi
 
 UserInterfacePiZero::UserInterfacePiZero(std::shared_ptr<Pink> pink_)
   : UserInterface(pink_)
+  , m_gpio(outputLines(), std::vector<unsigned>(std::begin(kInputs), std::end(kInputs)))
   , m_runButton(kButtonReleaseSettle)
   , m_encoderButton(kButtonReleaseSettle)
+  , m_displayPasses(kDisplayLatePass)
   , m_displayState(DisplayState::tempo)
 {
-  wiringPiSetup();
-
-  // setup leds
-  pinMode(kPinLedTempo, OUTPUT);
-  pinMode(kPinLedLength, OUTPUT);
-  pinMode(kPinLedPPQN, OUTPUT);
-  pinMode(kPinLedRunning, OUTPUT);
-
-  // setup encoder
-  pinMode(kPinEncoderA, INPUT);
-  pinMode(kPinEncoderB, INPUT);
-  pinMode(kPinBtnEncoder, INPUT);
-  pullUpDnControl(kPinEncoderA, PUD_UP);
-  pullUpDnControl(kPinEncoderB, PUD_UP);
-  pullUpDnControl(kPinBtnEncoder, PUD_UP);
-
-  // setup "run" button
-  pullUpDnControl(kPinBtnRun, PUD_UP);
-  pinMode(kPinBtnRun, INPUT);
-
-  // setup display
-  for (unsigned i = 0; i < kDisplayNumSegments; i++)
-  {
-    pinMode(kPinDisplaySegments[i], OUTPUT);
-  }
-  for (unsigned i = 0; i < kDisplayNumDigits; i++)
-  {
-    pinMode(kPinDisplayDigits[i], OUTPUT);
-  }
-
-  // setup pwm pins (clock & reset)
-  pinModeAlt(kPinPWM1, 2); // ALT5
-  pinModeAlt(kPinPWM2, 4); // ALT0
 
   m_engineTempo = m_pink->tempo();
   m_engineLoopLength = m_pink->loopLength();
@@ -236,7 +176,7 @@ void UserInterfacePiZero::switchOff()
   {
     setLed(led, false);
   }
-  writeToDisplay(kDisplayNumDigits, ' ', false); // no digit selected
+  writeToDisplay(m_gpio, kDisplayNumDigits, ' ', false); // no digit selected
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -409,16 +349,33 @@ void UserInterfacePiZero::registerCallbacks()
         }
         break;
       }
+      case DisplayState::peers:
+      {
+        m_softShutdown.turn(steadyNow());
+        m_updateUI.store(true);
+        break;
+      }
       default:
         break;
     }
 
   });
 
-  onRunButtonPressed([this]() { m_pink->togglePlay(); });
+  onRunButtonPressed([this]() {
+    if (m_displayState == DisplayState::peers && m_softShutdown.push())
+    {
+      m_powerOffRequested.store(true); // pinkd's main loop asks systemd
+      m_updateUI.store(true);
+    }
+    else if (!m_softShutdown.requested())
+    {
+      m_pink->togglePlay();
+    }
+  });
 
   onEncoderButtonPressed([this]() {
 
+    m_softShutdown.leavePage();
     if (m_displayState == DisplayState::tempo)
     {
       m_displayState = DisplayState::length;
@@ -448,7 +405,18 @@ void UserInterfacePiZero::hardwareIO()
 
   while (m_running)
   {
+    m_displayPasses.callback(steadyNow(), false);
+    if (!m_pwmOn && m_pink->audioCallbacks() >= kCallbacksBeforePwm)
+    {
+      m_gpio.setAlternateFunction(kPinPwmClock, 5);
+      m_gpio.setAlternateFunction(kPinPwmReset, 0);
+      m_pwmOn = true;
+    }
     readInputs();
+    if (m_softShutdown.update(steadyNow()))
+    {
+      m_updateUI.store(true);
+    }
     if (m_updateUI.exchange(false))
     {
       updateUI();
@@ -462,7 +430,7 @@ void UserInterfacePiZero::hardwareIO()
     }
 
     const char digit = currentDigit < displayString.size() ? displayString[currentDigit] : ' ';
-    writeToDisplay(currentDigit, digit, showDot && currentDigit == 2);
+    writeToDisplay(m_gpio, currentDigit, digit, showDot && currentDigit == 2);
     currentDigit = (currentDigit + 1) % kDisplayNumDigits;
 
 
@@ -508,6 +476,11 @@ void UserInterfacePiZero::updateUI()
       setLed(Led::tempo, false);
       setLed(Led::length, false);
       setLed(Led::ppqn, false);
+      if (m_softShutdown.requested() || m_softShutdown.offShown())
+      {
+        display(std::string(m_softShutdown.requested() ? "---" : "OFF"));
+        break;
+      }
       std::stringstream ss;
       ss << m_numPeers << "P";
       display(ss.str());
@@ -522,27 +495,26 @@ void UserInterfacePiZero::updateUI()
 
 void UserInterfacePiZero::setLed(Led led_, bool state_)
 {
-  int value = state_ ? HIGH : LOW;
   switch (led_)
   {
     case Led::tempo:
     {
-      digitalWrite(kPinLedTempo, value);
+      m_gpio.set(kPinLedTempo, state_);
       break;
     }
     case Led::length:
     {
-      digitalWrite(kPinLedLength, value);
+      m_gpio.set(kPinLedLength, state_);
       break;
     }
     case Led::ppqn:
     {
-      digitalWrite(kPinLedPPQN, value);
+      m_gpio.set(kPinLedPPQN, state_);
       break;
     }
     case Led::running:
     {
-      digitalWrite(kPinLedRunning, value);
+      m_gpio.set(kPinLedRunning, state_);
       break;
     }
     default:
@@ -556,21 +528,22 @@ void UserInterfacePiZero::setLed(Led led_, bool state_)
 
 void UserInterfacePiZero::readInputs()
 {
-  using namespace std::chrono;
-  const auto now = duration_cast<microseconds>(steady_clock::now().time_since_epoch());
+  const auto now = steadyNow();
+
+  bool high[std::size(kInputs)];
+  m_gpio.get(kInputs, high, std::size(kInputs));
 
   // The buttons close to ground; the pull-ups hold them high when open.
-  if (m_runButton.sample(digitalRead(kPinBtnRun) == LOW, now))
+  if (m_runButton.sample(!high[0], now))
   {
     runButtonPressed();
   }
-  if (m_encoderButton.sample(digitalRead(kPinBtnEncoder) == LOW, now))
+  if (m_encoderButton.sample(!high[1], now))
   {
     encoderButtonPressed();
   }
 
-  const int step
-    = m_encoder.sample(digitalRead(kPinEncoderA) == HIGH, digitalRead(kPinEncoderB) == HIGH);
+  const int step = m_encoder.sample(high[2], high[3]);
   if (step != 0)
   {
     encoderChanged(step > 0, m_encoderButton.pressed());

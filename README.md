@@ -12,7 +12,8 @@ Changes over spink0:
 - Ableton Link 4.1.1 (was 1.0.0 from 2016), C++17, pink-0's later fixes merged in.
 - Raspberry Pi OS Trixie Lite with Linux 6.18 (was a 2018 PREEMPT_RT image); setup script,
   systemd service.
-- Stock kernel, no realtime threads (was PREEMPT_RT, four SCHED_RR input threads, `nice -20`).
+- Stock kernel; only the audio thread runs at realtime priority, so that SSH logins and the
+  like do not interrupt the outputs (was PREEMPT_RT, four SCHED_RR input threads, `nice -20`).
 - No lost pulses (was up to one every 3 minutes) and no extra resets.
 - The reset starts on the same sample as its clock pulse (was 91 µs late).
 - Link's offset updates every 30 s are smoothed (were jumps of up to 3 ms).
@@ -50,6 +51,10 @@ Hardware remove that second.
   through its list.
 - **Encoder button:** a push moves to the next page: tempo, length, clock rate (LED `ppqn`),
   number of peers (`nP`).
+- **Switching off:** on the peers page, turn the encoder until the display shows `OFF`, then
+  push run: the display shows `---` while the Pi shuts down, and goes dark. Switch the case off
+  a few seconds after that. `OFF` goes back to the peer count after 5 s, at the next turn, or
+  at the next page. Switching the case off while the Pi runs can damage its SD card.
 
 ## Setting up a module
 
@@ -76,9 +81,9 @@ Hardware remove that second.
    cd SPinkZ
    ./install.sh
    ```
-   This takes about an hour on a Pi Zero. `install.sh` installs the dependencies (WiringPi
-   3.20 from its release, checked by its SHA-256), builds with a temporary 1 GB swap file,
-   runs the tests, and installs `pinkd` with the systemd service `pinkd.service`.
+   This takes about an hour on a Pi Zero. `install.sh` installs the dependencies from
+   Raspberry Pi OS, builds with a temporary 1 GB swap file, runs the tests, and installs
+   `pinkd` with the systemd service `pinkd.service`.
 
 ## Running
 

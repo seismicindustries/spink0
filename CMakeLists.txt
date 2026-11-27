@@ -137,6 +137,8 @@ if(USE_PI_ZERO)
   message("   Raspberry PI Zero user interface enabled")
   set(
     src_ui_zero_SRCS
+      src/ui/GpioLines.cpp
+      src/ui/GpioLines.h
       src/ui/UserInterfacePiZero.cpp
       src/ui/UserInterfacePiZero.h
   )
@@ -177,7 +179,7 @@ set(
     ${src_ui_none_SRCS}
 )
 
-add_library( pink_engine STATIC src/Engine.cpp src/Engine.h src/DropoutCounter.h src/AudioWatchdog.h src/PlayStateFile.h src/TimingDiagnostics.h src/Debouncer.h src/QuadratureDecoder.h src/OffsetFilter.h )
+add_library( pink_engine STATIC src/Engine.cpp src/Engine.h src/DropoutCounter.h src/AudioWatchdog.h src/PlayStateFile.h src/TimingDiagnostics.h src/Debouncer.h src/QuadratureDecoder.h src/OffsetFilter.h src/SoftShutdown.h )
 target_include_directories( pink_engine PUBLIC src )
 target_link_libraries( pink_engine PUBLIC Ableton::Link )
 
@@ -201,10 +203,6 @@ target_include_directories( pink PRIVATE src ${PINK_BUILD_DIR} /usr/include /usr
 if(APPLE)
   target_link_libraries( pink PRIVATE "-framework CoreServices" "-framework CoreFoundation" "-framework AudioUnit" "-framework AudioToolbox" "-framework CoreAudio" Ableton::Link)
 else()
-  if(USE_PI_ZERO)
-    target_link_libraries( pink PRIVATE wiringPi)
-  endif()
-
   target_link_libraries( pink PRIVATE Ableton::Link pthread)
 endif()
 
@@ -213,7 +211,7 @@ endif()
 
 if(PINK_BUILD_TESTS)
   enable_testing()
-  add_executable( pink_tests tests/main.cpp tests/EngineTest.cpp tests/DropoutCounterTest.cpp tests/AudioWatchdogTest.cpp tests/PlayStateFileTest.cpp tests/TimingDiagnosticsTest.cpp tests/DebouncerTest.cpp tests/QuadratureDecoderTest.cpp tests/OffsetFilterTest.cpp tests/StartDiagnosticsTest.cpp tests/StartHoldTest.cpp tests/DacTimeFilterTest.cpp )
+  add_executable( pink_tests tests/main.cpp tests/EngineTest.cpp tests/DropoutCounterTest.cpp tests/AudioWatchdogTest.cpp tests/PlayStateFileTest.cpp tests/TimingDiagnosticsTest.cpp tests/DebouncerTest.cpp tests/QuadratureDecoderTest.cpp tests/OffsetFilterTest.cpp tests/StartDiagnosticsTest.cpp tests/StartHoldTest.cpp tests/DacTimeFilterTest.cpp tests/SoftShutdownTest.cpp )
   target_include_directories( pink_tests PRIVATE ${PINK_ROOT_DIR}/tests/third_party/catch )
   target_link_libraries( pink_tests PRIVATE pink_engine )
   # The tests build at -O1: at -O3 they take over 40 minutes on the Pi Zero.

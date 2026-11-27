@@ -259,6 +259,16 @@ void logDropouts(ScopedLog& log_, const DropoutCounter::Report& report_)
   log_.info(message.c_str());
 }
 
+/// Logs the display thread's passes of the last minute: those later than twice the refresh
+/// period, and the longest gap between two passes.
+void logDisplayPasses(ScopedLog& log_, const DropoutCounter::Report& report_)
+{
+  const std::string message = "display passes in the last minute: "
+                              + std::to_string(report_.late) + " late, longest gap "
+                              + std::to_string(report_.longestGap.count()) + " us";
+  log_.info(message.c_str());
+}
+
 /// Logs one second of the first minute after a stream start: the dropouts, the steps of the
 /// clock's timing (see TimingDiagnostics), how the output time settles (see
 /// StartDiagnostics), and Link's peers.
@@ -431,12 +441,24 @@ int main(int argc_, char* argv_[])
       const auto now = std::chrono::steady_clock::now();
       if (pink->updateOutputHold())
       {
+        const int realtimeError = pink->audioRealtimeError();
         const std::string message = "outputs released "
                                     + std::to_string(pink->sinceAudioStart().count() / 1000)
                                     + " ms after the stream start, "
-                                    + std::to_string(pink->numPeers()) + " peers";
+                                    + std::to_string(pink->numPeers()) + " peers, audio thread "
+                                    + (realtimeError == 0 ? std::string("at SCHED_FIFO")
+                                                          : "at normal priority ("
+                                                              + std::string(strerror(realtimeError))
+                                                              + ")");
         log.info(message.c_str());
       }
+#ifdef UI_USE_RASPBERRY_PI_ZERO
+      if (zero.takePowerOffRequest())
+      {
+        log.info("power-off requested on the module");
+        pink->powerOff();
+      }
+#endif
       if (now >= nextCheck)
       {
         nextCheck = now + std::chrono::seconds(1); // after a stall, one check, not a burst
@@ -459,6 +481,9 @@ int main(int argc_, char* argv_[])
         nextReport += std::chrono::minutes(1);
         logDropouts(log, pink->takeAudioDropouts());
         logTiming(log, pink->takeTimingReport());
+#ifdef UI_USE_RASPBERRY_PI_ZERO
+        logDisplayPasses(log, zero.takeDisplayPasses());
+#endif
       }
     }
 

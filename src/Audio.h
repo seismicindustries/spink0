@@ -59,6 +59,13 @@ public:
   /// callback when there was none.
   std::chrono::microseconds sinceUnderflow() const;
 
+  /// Result of moving the stream's callback thread to SCHED_FIFO: 0, an errno value, or -1
+  /// before the stream's first callback.
+  int realtimeError() const
+  {
+    return m_realtimeError.load(std::memory_order_relaxed);
+  }
+
   /// Number of audio callbacks so far; wraps.
   std::uint32_t callbackCount() const
   {
@@ -93,6 +100,8 @@ private:
   std::chrono::microseconds m_streamStart{0};
   std::atomic<std::uint32_t> m_callbacks{0};
   std::atomic<std::uint32_t> m_callbacksAtUnderflow{0}; ///< m_callbacks at the last underflow
+  bool m_realtime{false}; ///< the stream's callback thread has asked for SCHED_FIFO
+  std::atomic<int> m_realtimeError{-1};
 
   PaStream* m_stream{nullptr};
 };

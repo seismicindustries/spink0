@@ -7,9 +7,15 @@
 
 #include "Audio.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
+
+#ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 // -------------------------------------------------------------------------------------------------
 
@@ -25,6 +31,23 @@ const std::size_t k_bufferSize{256};
 /// A callback later than two buffers after the previous one counts as late.
 const std::chrono::microseconds k_lateCallback{
   llround(2. * 1e6 * static_cast<double>(k_bufferSize) / k_sampleRate)};
+
+/// SCHED_FIFO priority of the audio callback thread. pinkd's other threads, and a login or
+/// journalctl beside pinkd, run at normal priority and could otherwise hold a buffer back past
+/// the 70 ms the ALSA buffer holds. 70 is above the kernel's interrupt threads (SCHED_FIFO 50).
+const int k_audioPriority{70};
+
+/// Moves the calling thread to SCHED_FIFO at k_audioPriority; returns 0 or an errno value.
+int raiseToRealtime()
+{
+#ifdef __linux__
+  sched_param param{};
+  param.sched_priority = k_audioPriority;
+  return pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+#else
+  return ENOTSUP;
+#endif
+}
 }
 // -------------------------------------------------------------------------------------------------
 
@@ -77,6 +100,11 @@ int Audio::audioCallbackPA(const void* /*inputBuffer*/,
   Audio& platform = *static_cast<Audio*>(userData);
   Engine& engine = platform.m_engine;
 
+  if (!platform.m_realtime) // each stream calls back on a thread of its own
+  {
+    platform.m_realtime = true;
+    platform.m_realtimeError.store(raiseToRealtime(), std::memory_order_relaxed);
+  }
   platform.m_callbacks.fetch_add(1, std::memory_order_relaxed);
   const auto now = platform.m_clock.micros();
   const bool underflow = (statusFlags & paOutputUnderflow) != 0;
@@ -133,6 +161,8 @@ void Audio::initialize()
 
 void Audio::openStream()
 {
+  m_realtime = false; // no callback runs while no stream is open
+  m_realtimeError.store(-1, std::memory_order_relaxed);
   PaStreamParameters outputParameters;
   outputParameters.device = Pa_GetDefaultOutputDevice();
   if (outputParameters.device == paNoDevice)

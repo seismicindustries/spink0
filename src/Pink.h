@@ -48,6 +48,10 @@ public:
   void togglePlay();
   bool isPlaying();
 
+  /// Asks systemd to power the Pi off, without waiting; systemd then stops pinkd. False when
+  /// the request failed. Only on Linux: elsewhere it does nothing and returns false.
+  bool powerOff();
+
   double tempo();
   void setTempo(double /*tempo_*/);
 
@@ -81,6 +85,9 @@ public:
   /// Time since the audio stream was last started.
   std::chrono::microseconds sinceAudioStart() const;
 
+  /// See Audio::realtimeError().
+  int audioRealtimeError() const;
+
   /// See Engine::takeTimingReport().
   TimingDiagnostics::Report takeTimingReport();
 
@@ -112,6 +119,9 @@ public:
   void removeListener(const Listener::Id /*id_*/);
 
 private:
+  /// Tells the listeners the session's tempo. Link's tempo callback calls it: the tempo
+  /// is the session's already, so it does not go to the Engine again.
+  void tempoChanged(double tempo_);
   void setNumPeers(std::size_t numPeers_);
 
   unsigned m_defaultClockMultiplier;

@@ -47,7 +47,7 @@ fi
 ## A spink0 block that still routes the pins to PWM at boot gets the gpio line instead.
 if grep -q '^dtoverlay=pwm-2chan,pin=18,func=2,pin2=13,func2=4$' "$CONFIG"; then
   sed -i 's/^dtoverlay=pwm-2chan,pin=18,func=2,pin2=13,func2=4$/gpio=13,18=op,dh/' "$CONFIG"
-  echo "config.txt: GPIO18/13 boot high, pinkd.service switches them to PWM"
+  echo "config.txt: GPIO18/13 boot high, pinkd switches them to PWM"
 fi
 
 ## cmdline.txt is a single line; drop the serial console from it.

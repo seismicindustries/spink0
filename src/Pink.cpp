@@ -7,6 +7,8 @@
 
 #include "Pink.h"
 
+#include <cstdlib>
+
 // -------------------------------------------------------------------------------------------------
 
 namespace
@@ -105,7 +107,7 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_)
   }
   using namespace std::placeholders;
 
-  m_link.setTempoCallback(std::bind(&Pink::setTempo, this, _1));
+  m_link.setTempoCallback(std::bind(&Pink::tempoChanged, this, _1));
 
   m_link.setNumPeersCallback(std::bind(&Pink::setNumPeers, this, _1));
 
@@ -152,6 +154,17 @@ void Pink::setEnabled(bool enabled_)
       listener->runStatusChanged(m_audio.engine().isPlaying());
     }
   }
+}
+
+// -------------------------------------------------------------------------------------------------
+
+bool Pink::powerOff()
+{
+#ifdef __linux__
+  return std::system("systemctl --no-block poweroff") == 0;
+#else
+  return false;
+#endif
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -243,6 +256,13 @@ std::chrono::microseconds Pink::sinceAudioStart() const
 
 // -------------------------------------------------------------------------------------------------
 
+int Pink::audioRealtimeError() const
+{
+  return m_audio.realtimeError();
+}
+
+// -------------------------------------------------------------------------------------------------
+
 TimingDiagnostics::Report Pink::takeTimingReport()
 {
   return m_audio.engine().takeTimingReport();
@@ -260,7 +280,13 @@ double Pink::tempo()
 void Pink::setTempo(double tempo_)
 {
   m_audio.engine().setTempo(tempo_);
+  tempoChanged(tempo_);
+}
 
+// -------------------------------------------------------------------------------------------------
+
+void Pink::tempoChanged(double tempo_)
+{
   for (const auto& l : m_listeners)
   {
     auto listener = l.second;
