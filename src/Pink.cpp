@@ -85,6 +85,8 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_)
   : m_link(tempo_)
   , m_audio(m_link)
   , m_playState(PlayStateFile::fromEnvironment())
+  , m_settingsFile(SettingsFile::fromEnvironment())
+  , m_settings(m_settingsFile.load())
 {
   for (unsigned i = 0; i < k_clockMultipliers.size(); ++i)
   {
@@ -111,6 +113,10 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_)
 
   m_link.setNumPeersCallback(std::bind(&Pink::setNumPeers, this, _1));
 
+  m_link.setStartStopCallback(std::bind(&Pink::startStopChanged, this, _1));
+  m_link.enableStartStopSync(m_settings.startStopSync);
+  m_audio.engine().setStartStopSync(m_settings.startStopSync);
+
   m_link.enable(true);
 
   setTempo(tempo_);
@@ -118,7 +124,8 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_)
 
   m_audio.engine().setClockMultiplier(k_clockMultipliers[m_currentClockMultiplier].value);
 
-  if (m_playState.load())
+  // With start/stop sync the session's play state decides, after the hold.
+  if (!m_settings.startStopSync && m_playState.load())
   {
     m_audio.engine().startPlaying();
   }
@@ -176,6 +183,17 @@ void Pink::togglePlay()
   {
     return;
   }
+  if (m_settings.startStopSync)
+  {
+    // The listeners hear of it through Link's start/stop callback.
+    auto session = m_link.captureAppSessionState();
+    session.setIsPlayingAndRequestBeatAtTime(!session.isPlaying(),
+      m_audio.engine().syncStartTime(m_link.clock().micros()),
+      0.,
+      m_audio.engine().quantum());
+    m_link.commitAppSessionState(session);
+    return;
+  }
   
   bool playing = m_audio.engine().isPlaying();
   if (playing)
@@ -203,7 +221,79 @@ void Pink::togglePlay()
 
 bool Pink::isPlaying()
 {
-  return m_audio.engine().isPlaying();
+  std::lock_guard<std::mutex> lock(m_mtxRunning);
+  return m_settings.startStopSync ? m_link.captureAppSessionState().isPlaying()
+                                  : m_audio.engine().isPlaying();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+bool Pink::startStopSync()
+{
+  std::lock_guard<std::mutex> lock(m_mtxRunning);
+  return m_settings.startStopSync;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Pink::setStartStopSync(bool enabled_)
+{
+  bool playing = false;
+  {
+    std::lock_guard<std::mutex> lock(m_mtxRunning);
+    if (enabled_ == m_settings.startStopSync)
+    {
+      return;
+    }
+    m_settings.startStopSync = enabled_;
+    m_settingsChanged = true;
+    m_audio.engine().stopPlaying(); // the module's own play state
+    m_playState.save(false);
+    m_link.enableStartStopSync(enabled_);
+    m_audio.engine().setStartStopSync(enabled_);
+    playing = enabled_ && m_link.captureAppSessionState().isPlaying();
+  }
+  notifyRunStatus(playing);
+}
+
+// -------------------------------------------------------------------------------------------------
+
+bool Pink::saveChangedSettings()
+{
+  SettingsFile::Settings settings;
+  {
+    std::lock_guard<std::mutex> lock(m_mtxRunning);
+    if (!m_settingsChanged)
+    {
+      return false;
+    }
+    m_settingsChanged = false;
+    settings = m_settings;
+  }
+  return m_settingsFile.save(settings);
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Pink::startStopChanged(bool playing_)
+{
+  if (startStopSync())
+  {
+    notifyRunStatus(playing_);
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Pink::notifyRunStatus(bool playing_)
+{
+  for (const auto& l : m_listeners)
+  {
+    if (l.second != nullptr)
+    {
+      l.second->runStatusChanged(playing_);
+    }
+  }
 }
 
 // -------------------------------------------------------------------------------------------------

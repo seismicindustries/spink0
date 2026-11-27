@@ -33,7 +33,7 @@ Engine::Engine(Link& link)
   : m_link(link)
   , m_sampleRate(44100.)
   , m_outputLatency{}
-  , m_engineDataShared({0., false, false, 4., false})
+  , m_engineDataShared({0., false, false, 4., false, false})
   , m_engineDataLockFree(m_engineDataShared)
   , m_timeAtLastClick{}
   , m_timeAtLastReset{}
@@ -165,6 +165,23 @@ void Engine::setClockMultiplier(double cr_)
 
 // -------------------------------------------------------------------------------------------------
 
+std::chrono::microseconds Engine::syncStartTime(std::chrono::microseconds now) const
+{
+  // Two buffers: the buffer being rendered at the push, and the callback's own jitter.
+  const double buffersUs = 2e6 * static_cast<double>(m_bufferClock.size()) / m_sampleRate;
+  return now + m_outputLatency + std::chrono::microseconds(llround(buffersUs));
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Engine::setStartStopSync(bool enabled)
+{
+  std::lock_guard<std::mutex> lock(m_engineDataGuard);
+  m_engineDataShared.startStopSync = enabled;
+}
+
+// -------------------------------------------------------------------------------------------------
+
 const Engine::Latency& Engine::outputLatency() const
 {
   return m_outputLatency;
@@ -246,7 +263,31 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   {
     m_outputsOpen = false;
   }
-  if (engineData.isPlaying)
+  bool playing = engineData.isPlaying;
+  if (engineData.startStopSync != m_startStopSync)
+  {
+    m_startStopSync = engineData.startStopSync;
+    m_sessionPlaying = false;
+    m_playFrom = std::chrono::microseconds::min();
+    m_playUntil = m_startStopSync ? std::chrono::microseconds::min()
+                                  : std::chrono::microseconds::max();
+  }
+  if (m_startStopSync)
+  {
+    // A start closes the outputs until a loop start, as the hold does.
+    if (timeline.isPlaying() != m_sessionPlaying)
+    {
+      m_sessionPlaying = timeline.isPlaying();
+      (m_sessionPlaying ? m_playFrom : m_playUntil) = timeline.timeForIsPlaying();
+      if (m_sessionPlaying)
+      {
+        m_playUntil = std::chrono::microseconds::max();
+        m_outputsOpen = false;
+      }
+    }
+    playing = m_sessionPlaying || renderTime < m_playUntil;
+  }
+  if (playing)
   {
     // As long as the engine is playing, generate metronome clicks in
     // the buffer at the appropriate beats.
@@ -275,12 +316,14 @@ Engine::Data Engine::pullEngineData()
     m_engineDataLockFree.isPlaying = m_engineDataShared.isPlaying;
     m_engineDataLockFree.quantum = m_engineDataShared.quantum;
     m_engineDataLockFree.holdOutputs = m_engineDataShared.holdOutputs;
+    m_engineDataLockFree.startStopSync = m_engineDataShared.startStopSync;
 
     m_engineDataGuard.unlock();
   }
   engineData.isPlaying = m_engineDataLockFree.isPlaying;
   engineData.quantum = m_engineDataLockFree.quantum;
   engineData.holdOutputs = m_engineDataLockFree.holdOutputs;
+  engineData.startStopSync = m_engineDataLockFree.startStopSync;
 
   return engineData;
 }
@@ -328,6 +371,15 @@ void Engine::renderMetronomeIntoBuffer(const Link::SessionState timeline,
 
     // Compute the host time for this sample.
     const auto hostTime = beginHostTime + microseconds(llround(i * microsPerSample));
+    if (hostTime < m_playFrom || hostTime >= m_playUntil)
+    {
+      m_bufferClock[i] = m_bufferReset[i] = 0.; // silent, as when stopped
+      m_lastPulse = m_lastLoop = k_noStart;
+      m_inClockPulse = m_inResetPulse = false;
+      m_samplesSincePulseStart = 0;
+      m_clockHigh = true;
+      continue;
+    }
 
     // Only emit clock pulses for positive beat magnitudes. Negative beat
     // magnitudes are count-in beats.

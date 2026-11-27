@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -44,6 +45,7 @@ public:
     tempo,
     length,
     ppqn,
+    transport,
     peers,
   };
 
@@ -109,6 +111,8 @@ private:
   /// @}
 
   bool m_pwmOn{false}; ///< GPIO18/13 carry the PWM; display thread only
+  bool m_blinkOn{false}; ///< the ppqn LED's blink on the transport page; display thread only
+  std::chrono::microseconds m_blinkAt{0};
   DropoutCounter m_displayPasses;
 
   std::thread m_threadDisplay;

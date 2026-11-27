@@ -5,10 +5,7 @@
 #include <catch.hpp>
 
 #include "PlayStateFile.h"
-
-#include <chrono>
-#include <filesystem>
-#include <string>
+#include "TemporaryDirectory.h"
 
 namespace
 {
@@ -16,29 +13,12 @@ namespace
 using sl::pi::PlayStateFile;
 
 /// A fresh, empty directory for one test, removed at the end.
-class TemporaryDirectory
+class TemporaryDirectory : public sl::pi::test::TemporaryDirectory
 {
 public:
-  TemporaryDirectory()
-    : m_path(std::filesystem::temp_directory_path()
-             / ("pink-play-state-"
-                + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+  TemporaryDirectory() : sl::pi::test::TemporaryDirectory("pink-play-state-")
   {
-    std::filesystem::create_directories(m_path);
   }
-
-  ~TemporaryDirectory()
-  {
-    std::filesystem::remove_all(m_path);
-  }
-
-  std::string path() const
-  {
-    return m_path.string();
-  }
-
-private:
-  std::filesystem::path m_path;
 };
 
 } // namespace

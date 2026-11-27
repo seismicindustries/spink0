@@ -14,6 +14,7 @@
 
 #include "Audio.h"
 #include "PlayStateFile.h"
+#include "SettingsFile.h"
 #include "StartHold.h"
 
 // -------------------------------------------------------------------------------------------------
@@ -45,8 +46,21 @@ public:
   bool isEnabled() const;
   void setEnabled(bool /*enabled_*/);
 
+  /// Starts or stops the outputs; with start/stop sync, the whole Link session.
   void togglePlay();
+  /// The module's play state; with start/stop sync, the session's.
   bool isPlaying();
+
+  /// Link's start/stop sync (`Sync` on the transport page), kept in the settings file.
+  /// Switched on, the module takes the session's play state; switched off, it stops, and
+  /// run starts it on its own again.
+  bool startStopSync();
+  void setStartStopSync(bool /*enabled_*/);
+
+  /// Writes the settings file after a setting changed. Main loop: the write syncs to the
+  /// SD card, which would stall the display thread that changes the settings. True when it
+  /// wrote the file.
+  bool saveChangedSettings();
 
   /// Asks systemd to power the Pi off, without waiting; systemd then stops pinkd. False when
   /// the request failed. Only on Linux: elsewhere it does nothing and returns false.
@@ -123,6 +137,9 @@ private:
   /// is the session's already, so it does not go to the Engine again.
   void tempoChanged(double tempo_);
   void setNumPeers(std::size_t numPeers_);
+  /// Tells the listeners the session's play state; Link's start/stop callback calls it.
+  void startStopChanged(bool playing_);
+  void notifyRunStatus(bool playing_);
 
   unsigned m_defaultClockMultiplier;
   unsigned m_currentClockMultiplier;
@@ -132,6 +149,9 @@ private:
   ableton::Link m_link;
   Audio m_audio;
   PlayStateFile m_playState;
+  SettingsFile m_settingsFile;
+  SettingsFile::Settings m_settings; ///< under m_mtxRunning
+  bool m_settingsChanged{false};     ///< under m_mtxRunning
   StartHold m_startHold;
 
   Listeners m_listeners;

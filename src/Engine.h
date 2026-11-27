@@ -34,6 +34,16 @@ public:
   void stopPlaying();
   bool isPlaying() const;
 
+  /// With Link's start/stop sync, the session's play state decides instead of startPlaying()
+  /// and stopPlaying(): a sample plays when the session plays at its time, and after a start
+  /// the outputs open at the first loop start at or after the session's start time, the first
+  /// pulse with its reset. Main thread; the audio thread takes it with its next buffer.
+  void setStartStopSync(bool enabled);
+
+  /// The time a start requested at @p now should take, with start/stop sync: ahead of the
+  /// samples the audio thread renders next, so that the start's beat 0 is not missed.
+  std::chrono::microseconds syncStartTime(std::chrono::microseconds now) const;
+
   /// @name Output hold
   ///
   /// While held, both outputs stay at their idle level; the pulse and loop counts go on.
@@ -82,6 +92,7 @@ private:
     bool isPlaying;
     double quantum;
     bool holdOutputs;
+    bool startStopSync;
   };
 
   Data pullEngineData();
@@ -130,6 +141,16 @@ private:
   bool m_inResetPulse{false};
   bool m_holdOutputs{false}; ///< the hold, as the current buffer took it
   bool m_outputsOpen{true};  ///< false from a hold until the next loop start after its release
+
+  /// @name Start/stop sync, audio thread only
+  ///
+  /// Samples before m_playFrom or from m_playUntil on stay silent, as when stopped.
+  /// @{
+  bool m_startStopSync{false};  ///< the setting, as the current buffer took it
+  bool m_sessionPlaying{false}; ///< the session's play state, as the last buffer saw it
+  std::chrono::microseconds m_playFrom{std::chrono::microseconds::min()};
+  std::chrono::microseconds m_playUntil{std::chrono::microseconds::max()};
+  /// @}
   std::mutex m_engineDataGuard;
   double m_clockMultiplier;
 

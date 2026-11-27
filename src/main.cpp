@@ -435,6 +435,7 @@ int main(int argc_, char* argv_[])
     auto nextCheck = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     auto nextReport = std::chrono::steady_clock::now() + std::chrono::minutes(1);
     auto nextStartReport = std::chrono::steady_clock::now();
+    bool wasPlaying = pink->isPlaying();
     while (g_stopRequested == 0)
     {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -450,6 +451,19 @@ int main(int argc_, char* argv_[])
                                                           : "at normal priority ("
                                                               + std::string(strerror(realtimeError))
                                                               + ")");
+        log.info(message.c_str());
+      }
+      if (pink->saveChangedSettings())
+      {
+        log.info(pink->startStopSync() ? "settings saved: Sync" : "settings saved: FrEE");
+      }
+      const bool playing = pink->isPlaying();
+      if (playing != wasPlaying)
+      {
+        wasPlaying = playing;
+        const std::string message = std::string(playing ? "playing" : "stopped")
+                                    + (pink->startStopSync() ? ", with the session (Sync)"
+                                                             : " (FrEE)");
         log.info(message.c_str());
       }
 #ifdef UI_USE_RASPBERRY_PI_ZERO

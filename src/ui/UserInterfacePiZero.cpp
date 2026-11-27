@@ -72,6 +72,14 @@ std::vector<unsigned> outputLines()
   return lines;
 }
 
+/// The transport page's small c and y, in the font's bit order (0b DP G F E D C B A): the
+/// font's C equals its F, and its Y is not the usual y.
+const uint8_t kSmallC{0b01011000}; // G E D
+const uint8_t kSmallY{0b01101110}; // G F D C B
+
+/// The ppqn LED blinks at 2 Hz while the transport page shows.
+const std::chrono::microseconds kTransportBlink{250000};
+
 const uint8_t kDisplayFontData[] = {
 #include "Font7Seg.h"
 };
@@ -93,6 +101,13 @@ inline void writeToDisplay(sl::pi::GpioLines& gpio_, unsigned digit_, char c_, b
     high[count++] = i == digit_;
   }
 
+  // Small letters: c and y have glyphs of their own, the others take the capital's.
+  const bool smallC = c_ == 'c';
+  const bool smallY = c_ == 'y';
+  if (c_ >= 'a' && c_ <= 'z')
+  {
+    c_ = static_cast<char>(c_ - 'a' + 'A');
+  }
   uint8_t charNum = static_cast<uint8_t>(c_);
   if ((charNum != 32 && charNum < 45) || charNum > 90)
   {
@@ -112,7 +127,8 @@ inline void writeToDisplay(sl::pi::GpioLines& gpio_, unsigned digit_, char c_, b
   }
   else
   {
-    auto charData = kDisplayFontData[charNum - 45] | (dot_ ? 0b10000000 : 0);
+    const uint8_t glyph = smallC ? kSmallC : smallY ? kSmallY : kDisplayFontData[charNum - 45];
+    auto charData = glyph | (dot_ ? 0b10000000 : 0);
     for (unsigned i = 0; i < kDisplayNumSegments; i++)
     {
 // raffimod - von LOW auf HIGH umgestellt wegen bubbledisplay replacement ACSA02
@@ -349,6 +365,12 @@ void UserInterfacePiZero::registerCallbacks()
         }
         break;
       }
+      case DisplayState::transport:
+      {
+        m_pink->setStartStopSync(!m_pink->startStopSync());
+        m_updateUI.store(true);
+        break;
+      }
       case DisplayState::peers:
       {
         m_softShutdown.turn(steadyNow());
@@ -386,6 +408,10 @@ void UserInterfacePiZero::registerCallbacks()
     }
     else if (m_displayState == DisplayState::ppqn)
     {
+      m_displayState = DisplayState::transport;
+    }
+    else if (m_displayState == DisplayState::transport)
+    {
       m_displayState = DisplayState::peers;
     }
     else if (m_displayState == DisplayState::peers)
@@ -413,6 +439,12 @@ void UserInterfacePiZero::hardwareIO()
       m_pwmOn = true;
     }
     readInputs();
+    if (m_displayState == DisplayState::transport && steadyNow() - m_blinkAt >= kTransportBlink)
+    {
+      m_blinkAt = steadyNow();
+      m_blinkOn = !m_blinkOn;
+      setLed(Led::ppqn, m_blinkOn);
+    }
     if (m_softShutdown.update(steadyNow()))
     {
       m_updateUI.store(true);
@@ -469,6 +501,14 @@ void UserInterfacePiZero::updateUI()
       setLed(Led::ppqn, true);
 
       display(m_engineClockMultiplier);
+      break;
+    }
+    case DisplayState::transport:
+    {
+      setLed(Led::tempo, false);
+      setLed(Led::length, false);
+      setLed(Led::ppqn, m_blinkOn);
+      display(std::string(m_pink->startStopSync() ? "Sync" : "FrEE"));
       break;
     }
     case DisplayState::peers:

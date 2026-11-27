@@ -21,6 +21,8 @@ NotifyAccess=main
 # The play state, in RAM: kept across a restart of pinkd, gone after power-on.
 RuntimeDirectory=pinkd
 RuntimeDirectoryPreserve=restart
+# The settings set on the module, on the card: kept across power cycles.
+StateDirectory=pinkd
 
 [Install]
 WantedBy=multi-user.target

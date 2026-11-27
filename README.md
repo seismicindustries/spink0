@@ -41,7 +41,10 @@ Hardware remove that second.
 
 - **Run button:** a push starts or stops the outputs. With other peers in the session, the
   clock starts at the session's next loop start; alone, it starts at once. The module always
-  powers up stopped; a restart of the software keeps the play state.
+  powers up stopped; a restart of the software keeps the play state. With `Sync` on the
+  transport page, a push starts or stops the whole Link session, and the session starts and
+  stops the module: its outputs start at their first loop start at or after the session's
+  start, with the reset and the clock together.
 - **After the software starts** (at power-on, after a restart, after the audio stream was
   reopened), both outputs stay idle for 30 s while Link joins the session and the audio
   output settles. A push of run in that time, and a restart that keeps the play state, start
@@ -50,7 +53,10 @@ Hardware remove that second.
   (for the whole Link session), the loop length in steps of 0.25 beats, the clock rate
   through its list.
 - **Encoder button:** a push moves to the next page: tempo, length, clock rate (LED `ppqn`),
-  number of peers (`nP`).
+  transport (the `ppqn` LED blinks), number of peers (`nP`).
+- **Transport page:** turning the encoder switches between `FrEE`, where the module starts
+  and stops on its own run button, and `Sync`, Link's start/stop sync. The setting is kept
+  across power cycles; a new module starts in `FrEE`. Switched to `FrEE`, the module stops.
 - **Switching off:** on the peers page, turn the encoder until the display shows `OFF`, then
   push run: the display shows `---` while the Pi shuts down, and goes dark. Switch the case off
   a few seconds after that. `OFF` goes back to the peer count after 5 s, at the next turn, or
@@ -105,7 +111,6 @@ module uses NetworkManager, so a network is added with
 ## Not done yet
 
 - MIDI clock on the MIDI out jack. The hardware is there (GPIO14).
-- Link's start/stop sync.
 - Switching between WiFi networks and an access point on the module. The mode-switch
   scripts in `support/modeswitch` were written for an older OS and are not installed.
 

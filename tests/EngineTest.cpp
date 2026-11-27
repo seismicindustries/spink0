@@ -514,3 +514,117 @@ TEST_CASE("Outputs held while playing resume at the next loop start, no pulse co
   CHECK(reset[0] == clock[0]);
   CHECK(p.engine.takeTimingReport().lostPulses == 0);
 }
+
+namespace
+{
+
+/// An Engine set up like the device's with Link's start/stop sync, beat 0 at @p t0 and the
+/// session stopped; the tests start and stop the session as a peer's commit does.
+struct SyncedEngine
+{
+  SyncedEngine() : link(kTempo), engine(link)
+  {
+    engine.setSampleRate(kSampleRate);
+    engine.setBufferSize(kBufferSize);
+    engine.setQuantum(kQuantum);
+    engine.setClockMultiplier(1.);
+    engine.setStartStopSync(true);
+    auto state = link.captureAppSessionState();
+    state.requestBeatAtTime(0., t0, kQuantum);
+    state.setIsPlaying(false, t0);
+    link.commitAppSessionState(state);
+  }
+
+  /// The session starts or stops at @p beat.
+  void setPlaying(bool playing, double beat)
+  {
+    auto state = link.captureAppSessionState();
+    state.setIsPlaying(playing, state.timeAtBeat(beat, kQuantum));
+    link.commitAppSessionState(state);
+  }
+
+  ableton::Link link;
+  sl::pi::Engine engine;
+  std::chrono::microseconds t0{link.clock().micros()};
+};
+
+} // namespace
+
+TEST_CASE("With sync, a session start inside a loop opens at the next loop start", "[Engine]")
+{
+  SyncedEngine s;
+  s.setPlaying(true, 5.5);
+  const auto r = render(s.engine, s.t0, 0, 3. * kQuantum);
+  const auto clock = pulseStarts(r.clock);
+  const auto reset = pulseStarts(r.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  CHECK(std::abs(static_cast<double>(clock[0]) - 2. * kQuantum * kSamplesPerBeat) <= 1.);
+  CHECK(reset[0] == clock[0]);
+  CHECK(countBefore(clock, 3. * kQuantum - 0.125) == 16);
+}
+
+TEST_CASE("With sync, a session start on a loop start opens at once", "[Engine]")
+{
+  SyncedEngine s;
+  s.setPlaying(true, kQuantum);
+  const auto r = render(s.engine, s.t0, 0, 2. * kQuantum);
+  const auto clock = pulseStarts(r.clock);
+  const auto reset = pulseStarts(r.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  CHECK(std::abs(static_cast<double>(clock[0]) - kQuantum * kSamplesPerBeat) <= 1.);
+  CHECK(reset[0] == clock[0]);
+}
+
+TEST_CASE("With sync, no pulse starts after the session stops", "[Engine]")
+{
+  SyncedEngine s;
+  s.setPlaying(true, 0.);
+  auto r = render(s.engine, s.t0, 0, 5.);
+  s.setPlaying(false, 6.3);
+  const auto after = render(s.engine, s.t0, r.clock.size(), 3.);
+  r.clock.insert(r.clock.end(), after.clock.begin(), after.clock.end());
+  const auto clock = pulseStarts(r.clock);
+  REQUIRE(!clock.empty());
+  CHECK(countBefore(clock, 6.3) == 26); // beats 0, 0.25, ... 6.25
+  CHECK(clock.size() == 26);
+  const auto stop = static_cast<std::size_t>(std::ceil(6.3 * kSamplesPerBeat)) + 1;
+  CHECK(std::all_of(r.clock.begin() + stop, r.clock.end(), [](double v) { return v >= 0.; }));
+}
+
+TEST_CASE("Without sync, the session's play state leaves the Engine alone", "[Engine]")
+{
+  SyncedEngine s;
+  s.engine.setStartStopSync(false);
+  s.setPlaying(true, 0.);
+  const auto r = render(s.engine, s.t0, 0, 2. * kQuantum);
+  CHECK(pulseStarts(r.clock).empty());
+  CHECK(pulseStarts(r.reset).empty());
+}
+
+TEST_CASE("With sync, the run button's start opens on its own beat 0", "[Engine]")
+{
+  SyncedEngine s;
+  const std::chrono::microseconds latency{70000}; // the ALSA buffer, as on the device
+  s.engine.setOutputLatency(latency);
+  const auto r = render(s.engine, s.t0, 0, 2.5); // stopped
+  // Pink::togglePlay with sync, pushed just before the next buffer: the samples rendered next
+  // reach the output one latency after the push, and beat 0 goes to the time the Engine gives.
+  const auto nextOutput = s.t0 + std::chrono::microseconds(
+                                   llround(1e6 * static_cast<double>(r.clock.size()) / kSampleRate));
+  const auto now = nextOutput - latency;
+  const auto start = s.engine.syncStartTime(now);
+  auto state = s.link.captureAppSessionState();
+  state.setIsPlayingAndRequestBeatAtTime(true, start, 0., kQuantum);
+  s.link.commitAppSessionState(state);
+  const auto after = render(s.engine, s.t0, r.clock.size(), 2. * kQuantum);
+  const auto clock = pulseStarts(after.clock);
+  const auto reset = pulseStarts(after.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  const double startSample = static_cast<double>((start - nextOutput).count()) * kSampleRate / 1e6;
+  CHECK(startSample >= 1.); // ahead of the next buffer
+  CHECK(std::abs(static_cast<double>(clock[0]) - startSample) <= 1.);
+  CHECK(reset[0] == clock[0]);
+}
