@@ -353,13 +353,6 @@ void Pink::restartAudio()
 
 // -------------------------------------------------------------------------------------------------
 
-StartDiagnostics::Report Pink::takeStartDiagnostics()
-{
-  return m_audio.takeStartDiagnostics();
-}
-
-// -------------------------------------------------------------------------------------------------
-
 bool Pink::updateOutputHold()
 {
   if (!m_startHold.release(

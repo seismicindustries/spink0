@@ -261,16 +261,6 @@ void logDropouts(ScopedLog& log_, const DropoutCounter::Report& report_)
   log_.info(message.c_str());
 }
 
-/// Logs the display thread's passes of the last minute: those later than twice the refresh
-/// period, and the longest gap between two passes.
-void logDisplayPasses(ScopedLog& log_, const DropoutCounter::Report& report_)
-{
-  const std::string message = "display passes in the last minute: "
-                              + std::to_string(report_.late) + " late, longest gap "
-                              + std::to_string(report_.longestGap.count()) + " us";
-  log_.info(message.c_str());
-}
-
 /// Writes the saved settings through the read-only root's overlay with spink-persist, so that
 /// they stay after a power cycle; without the helper installed (the Mac) nothing. Main loop:
 /// the helper remounts the real root and syncs.
@@ -300,35 +290,6 @@ void saveSettings(ScopedLog& log_, Pink& pink_, const bool atExit_)
     log_.info(message);
     persistSettings(log_, pink_.settingsDirectory());
   }
-}
-
-/// Logs one second of the first minute after a stream start: the dropouts, the steps of the
-/// clock's timing (see TimingDiagnostics), how the output time settles (see
-/// StartDiagnostics), and Link's peers.
-void logStart(ScopedLog& log_,
-  std::chrono::microseconds sinceStart_,
-  const DropoutCounter::Report& dropouts_,
-  const TimingDiagnostics::Report& timing_,
-  const StartDiagnostics::Report& start_,
-  std::size_t peers_)
-{
-  std::string message = "stream start +" + std::to_string(sinceStart_.count() / 1000) + " ms: "
-                        + std::to_string(dropouts_.underflows) + " underflows, "
-                        + std::to_string(dropouts_.late) + " late callbacks, longest gap "
-                        + std::to_string(dropouts_.longestGap.count() / 1000)
-                        + " ms; host time step "
-                        + std::to_string(timing_.largestHostStepUs) + " us, beat step "
-                        + std::to_string(timing_.largestBeatStepUs) + " us, offset jump smoothed "
-                        + std::to_string(timing_.largestOffsetJumpUs) + " us, "
-                        + std::to_string(timing_.lostPulses) + " lost pulses; filter error "
-                        + std::to_string(start_.largestFilterErrorUs) + " us; ";
-  if (start_.dacBuffers > 0)
-  {
-    message += "DAC delay minus output latency " + std::to_string(start_.dacDifferenceMinUs)
-               + " to " + std::to_string(start_.dacDifferenceMaxUs) + " us; ";
-  }
-  message += std::to_string(peers_) + " peers";
-  log_.info(message.c_str());
 }
 
 /// Logs the clock timing of the last minute (see TimingDiagnostics): the largest steps
@@ -467,7 +428,6 @@ int main(int argc_, char* argv_[])
     AudioWatchdog watchdog;
     auto nextCheck = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     auto nextReport = std::chrono::steady_clock::now() + std::chrono::minutes(1);
-    auto nextStartReport = std::chrono::steady_clock::now();
     bool wasPlaying = pink->isPlaying();
     while (g_stopRequested == 0)
     {
@@ -516,26 +476,11 @@ int main(int argc_, char* argv_[])
           notifySystemd("WATCHDOG=1"); // without it, systemd restarts pinkd (WatchdogSec=)
         }
       }
-      // The first minute after a stream start is logged once a second.
-      if (now >= nextStartReport && pink->sinceAudioStart() < std::chrono::minutes(1))
-      {
-        nextStartReport = now + std::chrono::seconds(1);
-        nextReport = now + std::chrono::minutes(1);
-        logStart(log, pink->sinceAudioStart(), pink->takeAudioDropouts(),
-          pink->takeTimingReport(), pink->takeStartDiagnostics(), pink->numPeers());
-        // The display count starts with the minute report, which covers one minute.
-#ifdef UI_USE_RASPBERRY_PI_ZERO
-        zero.takeDisplayPasses();
-#endif
-      }
-      else if (now >= nextReport)
+      if (now >= nextReport)
       {
         nextReport += std::chrono::minutes(1);
         logDropouts(log, pink->takeAudioDropouts());
         logTiming(log, pink->takeTimingReport());
-#ifdef UI_USE_RASPBERRY_PI_ZERO
-        logDisplayPasses(log, zero.takeDisplayPasses());
-#endif
       }
     }
 

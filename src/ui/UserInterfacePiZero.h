@@ -14,7 +14,6 @@
 #include <thread>
 
 #include "Debouncer.h"
-#include "DropoutCounter.h"
 #include "GpioLines.h"
 #include "ModeSwitch.h"
 #include "PeersPage.h"
@@ -67,13 +66,6 @@ public:
   void powerOffFailed()
   {
     m_powerOffFailed.store(true);
-  }
-
-  /// The display thread's passes since the previous call: `late` counts the passes later
-  /// than twice the refresh period. Any thread.
-  DropoutCounter::Report takeDisplayPasses()
-  {
-    return m_displayPasses.take();
   }
 
   /// Stops the display thread and switches the LEDs and the display off. The pins keep
@@ -144,7 +136,6 @@ private:
   /// switch runs; display thread only.
   bool m_blinkOn{false};
   std::chrono::microseconds m_blinkAt{0};
-  DropoutCounter m_displayPasses;
 
   std::thread m_threadDisplay;
   std::mutex m_mtxDisplay;

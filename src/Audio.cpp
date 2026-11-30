@@ -126,11 +126,6 @@ int Audio::audioCallbackPA(const void* /*inputBuffer*/,
     platform.m_dacTimeFilter.outputTime(platform.m_sampleTime, dacTime.count());
   platform.m_sampleTime += inNumFrames;
 
-  platform.m_startDiagnostics.buffer(
-    static_cast<std::int32_t>((bufferBeginAtOutput - dacTime).count()),
-    hasDacTime ? static_cast<std::int32_t>((dacDelay - engine.outputLatency()).count())
-               : StartDiagnostics::k_noDacTime);
-
   engine.process(bufferBeginAtOutput, inNumFrames);
 
   const auto& bufferReset = engine.bufferReset();

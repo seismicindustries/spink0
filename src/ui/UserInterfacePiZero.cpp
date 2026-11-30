@@ -22,10 +22,6 @@ namespace
 {
 const unsigned kDisplayRefreshPeriodUs{500};
 
-/// A pass of the display thread later than this after the previous one counts as late: twice
-/// the refresh period.
-const std::chrono::microseconds kDisplayLatePass{1000};
-
 /// A button must stay open this long before its next press counts; the module's buttons
 /// bounce for up to 1 ms on release (measured 2026-11-20).
 const std::chrono::microseconds kButtonReleaseSettle{20000};
@@ -170,7 +166,6 @@ UserInterfacePiZero::UserInterfacePiZero(std::shared_ptr<Pink> pink_)
   , m_runButton(kButtonReleaseSettle)
   , m_encoderButton(kButtonReleaseSettle)
   , m_modeSwitch(kModeSwitchHelper)
-  , m_displayPasses(kDisplayLatePass)
   , m_displayState(DisplayState::tempo)
 {
 
@@ -473,7 +468,6 @@ void UserInterfacePiZero::hardwareIO()
 
   while (m_running)
   {
-    m_displayPasses.callback(steadyNow(), false);
     if (!m_pwmOn && m_pink->audioCallbacks() >= kCallbacksBeforePwm)
     {
       m_gpio.setAlternateFunction(kPinPwmClock, 5);

@@ -10,7 +10,6 @@
 #include "DacTimeFilter.h"
 #include "DropoutCounter.h"
 #include "Engine.h"
-#include "StartDiagnostics.h"
 
 #include <atomic>
 #include <cstdint>
@@ -41,12 +40,6 @@ public:
   DropoutCounter::Report takeDropouts()
   {
     return m_dropouts.take();
-  }
-
-  /// Output time against the clock and the DAC time since the previous call.
-  StartDiagnostics::Report takeStartDiagnostics()
-  {
-    return m_startDiagnostics.take();
   }
 
   /// Time since the stream was last started. Main thread, as start() and restart().
@@ -96,7 +89,6 @@ private:
   Engine m_engine;
   double m_sampleTime;
   DropoutCounter m_dropouts;
-  StartDiagnostics m_startDiagnostics;
   std::chrono::microseconds m_streamStart{0};
   std::atomic<std::uint32_t> m_callbacks{0};
   std::atomic<std::uint32_t> m_callbacksAtUnderflow{0}; ///< m_callbacks at the last underflow

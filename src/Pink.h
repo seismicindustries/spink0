@@ -103,9 +103,6 @@ public:
   /// See Audio::restart(). The play state is kept.
   void restartAudio();
 
-  /// See StartDiagnostics.
-  StartDiagnostics::Report takeStartDiagnostics();
-
   /// Releases the outputs held at a stream start once the start has settled (see
   /// StartHold). Main loop, every few ms; true when it released them.
   bool updateOutputHold();
