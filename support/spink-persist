@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""spink-persist PATH...: writes changes under PATH through the read-only root's overlay.
+
+With raspi-config's overlay file system (overlayroot=tmpfs) every write lands in RAM and is
+gone after a power cycle. spink-persist copies each PATH (a file or a directory, absolute)
+from the overlay's view to the real root below it, mounted read-only at /media/root-ro:
+under a lock, it compares first; only when something differs does it remount the real root
+read-write, copy each changed file (temporary file, fsync, rename, directory fsync), delete
+what is gone above, and remount it read-only. Without the overlay it does nothing.
+
+Called by pinkd after a settings save, by spink-net after the setup page changes a network,
+and by NetworkManager's dispatcher script 90-spink-net when a saved network comes up.
+Standard library only.
+"""
+
+import fcntl
+import filecmp
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+VIEW_ROOT = Path(os.environ.get("SPINK_VIEW_ROOT", "/"))
+ROOT_RO = Path(os.environ.get("SPINK_ROOT_RO", "/media/root-ro"))
+PROC_MOUNTS = Path(os.environ.get("SPINK_PROC_MOUNTS", "/proc/mounts"))
+LOCK_FILE = Path(os.environ.get("SPINK_PERSIST_LOCK", "/run/spink-persist.lock"))
+
+
+def log(message):
+    print(f"spink-persist: {message}", file=sys.stderr, flush=True)
+
+
+def overlay_active():
+    """True when the real root is mounted below the overlay."""
+    try:
+        lines = PROC_MOUNTS.read_text().splitlines()
+    except OSError:
+        return False
+    return any(len(f) > 1 and f[1] == str(ROOT_RO) for f in (line.split() for line in lines))
+
+
+def same(above, below):
+    if not below.is_file() or below.is_symlink():
+        return False
+    if stat.S_IMODE(above.stat().st_mode) != stat.S_IMODE(below.stat().st_mode):
+        return False
+    return filecmp.cmp(above, below, shallow=False)
+
+
+def changes(path):
+    """What persisting @p path takes: (files to copy, paths to delete), each (above, below)."""
+    above = VIEW_ROOT / path.lstrip("/")
+    below = ROOT_RO / path.lstrip("/")
+    copies, deletions = [], []
+    if not above.exists():
+        if below.exists() or below.is_symlink():
+            deletions.append(below)
+        return copies, deletions
+    if above.is_file():
+        if not same(above, below):
+            copies.append((above, below))
+        return copies, deletions
+    for directory, _dirs, files in os.walk(above):
+        for name in files:
+            src = Path(directory) / name
+            dst = below / src.relative_to(above)
+            if not same(src, dst):
+                copies.append((src, dst))
+    if below.is_dir():
+        for directory, _dirs, files in os.walk(below):
+            for name in files:
+                dst = Path(directory) / name
+                if not (above / dst.relative_to(below)).exists():
+                    deletions.append(dst)
+    return copies, deletions
+
+
+def fsync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def copy(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dst.with_name(f".{dst.name}.spink-persist")
+    data = src.read_bytes()
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fchmod(fd, stat.S_IMODE(src.stat().st_mode))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, dst)
+    fsync_directory(dst.parent)
+
+
+def delete(path):
+    if path.is_dir() and not path.is_symlink():
+        for directory, dirs, files in os.walk(path, topdown=False):
+            for name in files:
+                os.unlink(Path(directory) / name)
+            for name in dirs:
+                os.rmdir(Path(directory) / name)
+        os.rmdir(path)
+    else:
+        os.unlink(path)
+    fsync_directory(path.parent)
+
+
+def remount(mode):
+    result = subprocess.run(["mount", "-o", f"remount,{mode}", str(ROOT_RO)],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise OSError(f"remount {mode} failed: {result.stderr.strip()}")
+
+
+def persist(paths):
+    work = [changes(p) for p in paths]
+    copies = [c for w in work for c in w[0]]
+    deletions = [d for w in work for d in w[1]]
+    if not copies and not deletions:
+        return
+    remount("rw")
+    failure = None
+    try:
+        for src, dst in copies:
+            copy(src, dst)
+        for path in deletions:
+            delete(path)
+        os.sync()
+    except OSError as e:
+        failure = e
+    try:
+        remount("ro")
+    except OSError as e:
+        # The real root stays writable until the next reboot: both errors are reported.
+        if failure is not None:
+            raise OSError(f"{failure}; {e}") from e
+        raise
+    if failure is not None:
+        raise failure
+    log(f"{len(copies)} copied, {len(deletions)} deleted")
+
+
+def main(argv):
+    if not argv or any(not p.startswith("/") for p in argv):
+        log("usage: spink-persist /ABSOLUTE/PATH...")
+        return 2
+    if not overlay_active():
+        return 0
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_FILE, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            persist(argv)
+        except OSError as e:
+            log(str(e))
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

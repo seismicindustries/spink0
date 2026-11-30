@@ -37,6 +37,7 @@ shaduzlabs.com #####*/
 #include "Audio.h"
 #include "AudioWatchdog.h"
 #include "Pink.h"
+#include "RunHelper.h"
 
 #include "ui/UserInterfaceNone.h"
 #ifdef UI_USE_WEBSOCKET
@@ -270,8 +271,24 @@ void logDisplayPasses(ScopedLog& log_, const DropoutCounter::Report& report_)
   log_.info(message.c_str());
 }
 
+/// Writes the saved settings through the read-only root's overlay with spink-persist, so that
+/// they stay after a power cycle; without the helper installed (the Mac) nothing. Main loop:
+/// the helper remounts the real root and syncs.
+void persistSettings(ScopedLog& log_, const std::string& directory_)
+{
+  static const char* const kPersist = "/usr/local/bin/spink-persist";
+  if (directory_.empty() || access(kPersist, X_OK) != 0)
+  {
+    return;
+  }
+  if (!runHelper(kPersist, {directory_}))
+  {
+    log_.info("settings not written through to the read-only root (spink-persist failed)");
+  }
+}
+
 /// Saves the settings when their save is due, or with @p atExit_ whatever change is pending;
-/// logs the values saved.
+/// logs the values saved and writes them through the read-only root's overlay.
 void saveSettings(ScopedLog& log_, Pink& pink_, const bool atExit_)
 {
   if (const auto saved = pink_.saveChangedSettings(atExit_))
@@ -281,6 +298,7 @@ void saveSettings(ScopedLog& log_, Pink& pink_, const bool atExit_)
       saved->startStopSync ? "Sync" : "FrEE",
       static_cast<double>(saved->latency.count()) / 1000.);
     log_.info(message);
+    persistSettings(log_, pink_.settingsDirectory());
   }
 }
 
@@ -482,7 +500,11 @@ int main(int argc_, char* argv_[])
       if (zero.takePowerOffRequest())
       {
         log.info("power-off requested on the module");
-        pink->powerOff();
+        if (!pink->powerOff())
+        {
+          log.info("the power-off failed (systemctl poweroff)");
+          zero.powerOffFailed();
+        }
       }
 #endif
       if (now >= nextCheck)

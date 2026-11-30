@@ -1,0 +1,50 @@
+#!/bin/sh
+# NetworkManager runs this at every change of a connection, with the interface and the action
+# as arguments and the connection's name in CONNECTION_ID. For the WiFi interface it keeps
+# /run/spink-net/mode (ap, known, open or none), which pinkd's peers page reads, writes a saved
+# network through the read-only root's overlay (spink-persist), and runs the setup page while
+# the module's access point is up.
+
+RUN_DIR=${SPINK_NET_RUN_DIR:-/run/spink-net}
+[ "$1" = "${SPINK_WLAN_IFACE:-wlan0}" ] || exit 0
+
+mode_of() {
+  case "$1" in
+    spink-ap) echo ap ;;
+    spink-open) echo open ;;
+    *) echo known ;;
+  esac
+}
+
+case "$2" in
+  up) mode=$(mode_of "$CONNECTION_ID") ;;
+  down)
+    # NetworkManager can run the down of the old connection after the up of the next one:
+    # the mode is that of the connection active now, none when there is none.
+    active=$(nmcli -g GENERAL.CONNECTION device show "$1" 2>/dev/null)
+    if [ -n "$active" ] && [ "$active" != "$CONNECTION_ID" ]; then
+      mode=$(mode_of "$active")
+    else
+      mode=none
+    fi
+    ;;
+  *) exit 0 ;;
+esac
+
+mkdir -p "$RUN_DIR"
+printf '%s\n' "$mode" > "$RUN_DIR/mode.tmp" && mv "$RUN_DIR/mode.tmp" "$RUN_DIR/mode"
+
+# A saved network that comes up is written through the read-only root's overlay, so that one
+# added over SSH stays after a power cycle; spink-open is never saved.
+PERSIST=${SPINK_PERSIST:-/usr/local/bin/spink-persist}
+if [ "$2" = up ] && [ "$CONNECTION_ID" != spink-open ] && [ -x "$PERSIST" ]; then
+  "$PERSIST" /etc/NetworkManager/system-connections
+fi
+
+if [ "$CONNECTION_ID" = spink-ap ]; then
+  if [ "$2" = up ]; then
+    systemctl start --no-block spink-setup.service
+  else
+    systemctl stop --no-block spink-setup.service
+  fi
+fi

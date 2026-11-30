@@ -1,0 +1,11 @@
+[Unit]
+Description=SPinkZ setup page, while the access point is up
+After=NetworkManager.service
+
+# Started and stopped with the access point by /etc/NetworkManager/dispatcher.d/90-spink-net.
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/spink-net setup
+Restart=on-failure
+RestartSec=5
+Nice=10

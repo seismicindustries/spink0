@@ -1,0 +1,13 @@
+[Unit]
+Description=SPinkZ: the access point when no WiFi network is connected after boot
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+# exec, not oneshot: multi-user.target does not wait the 60 s for it.
+Type=exec
+ExecStart=/usr/local/bin/spink-net fallback
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,504 @@
+#!/usr/bin/env python3
+"""spink-net: the module's WiFi modes, through NetworkManager, and its setup page.
+
+  spink-net ap        start the module's access point (connection spink-ap)
+  spink-net known     join the best saved network in range
+  spink-net open      join the strongest open network in range, with a profile not saved
+  spink-net fallback  at boot: start the access point when no network is connected after 60 s
+  spink-net setup     the setup page on port 80, run while the access point is up
+
+pinkd runs ap, known and open from the peers page; each exits with 0 once the mode is
+reached. A NetworkManager dispatcher script (90-spink-net) starts and stops the setup page
+with the access point. All NetworkManager calls go through nmcli with an argument list, never
+through a shell. The setup page accepts changes only while the access point is up.
+
+Adapted from seismic industries' spink0 (support/network/spink-net, commit 8c34836, MIT
+licence). Standard library only.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+AP_CONNECTION = "spink-ap"
+OPEN_CONNECTION = "spink-open"
+IFACE = os.environ.get("SPINK_WLAN_IFACE", "wlan0")
+HTTP_PORT = int(os.environ.get("SPINK_HTTP_PORT", "80"))
+WWW_DIR = Path(os.environ.get("SPINK_WWW_DIR", "/usr/local/share/spink-net/www"))
+LOCK_FILE = Path(os.environ.get("SPINK_LOCK_FILE", "/run/spink-net/switch.lock"))
+PERSIST = os.environ.get("SPINK_PERSIST", "/usr/local/bin/spink-persist")
+AP_ADDRESS = "10.42.0.1"  # the access point profile's address, see setup-pi.sh
+SELF = "/usr/local/bin/spink-net"  # as installed, for the setup page's switch
+NM_CONNECTIONS = "/etc/NetworkManager/system-connections"
+
+CONNECT_TIMEOUT_S = 30  # a switch waits this long for the new connection
+FALLBACK_AFTER_S = 60  # at boot: no connection after this long starts the access point
+SCAN_ATTEMPTS = 3  # right after the access point goes down, NetworkManager may refuse a scan
+SCAN_RETRY_S = 3
+MAX_BODY = 4096
+
+MODE_AP, MODE_KNOWN, MODE_OPEN, MODE_NONE = "ap", "known", "open", "none"
+
+# The tests replace these.
+sleep = time.sleep
+monotonic = time.monotonic
+
+
+def log(message):
+    print(f"spink-net: {message}", flush=True)  # the journal of whoever runs it
+
+
+# NetworkManager ---------------------------------------------------------------------------------
+
+
+class NmcliError(RuntimeError):
+    pass
+
+
+def nmcli(*args, timeout=CONNECT_TIMEOUT_S + 15):
+    try:
+        result = subprocess.run(
+            ["nmcli", *args], capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise NmcliError(f"nmcli {args[0] if args else ''}: {e}") from e
+    if result.returncode != 0:
+        raise NmcliError(result.stderr.strip() or f"nmcli failed ({result.returncode})")
+    return result.stdout
+
+
+def split_terse(line):
+    """The fields of one line of `nmcli -t` output (':' separated, '\\:' escaped)."""
+    fields, current, escaped = [], "", False
+    for c in line:
+        if escaped:
+            current += c
+            escaped = False
+        elif c == "\\":
+            escaped = True
+        elif c == ":":
+            fields.append(current)
+            current = ""
+        else:
+            current += c
+    fields.append(current)
+    return fields
+
+
+def active_connection():
+    """The name of the connection active on the WiFi interface, or None."""
+    for line in nmcli("-t", "-f", "NAME,DEVICE", "connection", "show", "--active").splitlines():
+        fields = split_terse(line)
+        if len(fields) >= 2 and fields[1] == IFACE:
+            return fields[0]
+    return None
+
+
+def connected():
+    """True when the WiFi interface is connected (as a client or as the access point)."""
+    try:
+        out = nmcli("-t", "-f", "GENERAL.STATE", "device", "show", IFACE)
+    except NmcliError:
+        return False
+    return any(split_terse(line)[-1].startswith("100") for line in out.splitlines())
+
+
+def current_mode():
+    try:
+        name = active_connection() if connected() else None
+    except NmcliError:
+        return MODE_NONE
+    if name == AP_CONNECTION:
+        return MODE_AP
+    if name == OPEN_CONNECTION:
+        return MODE_OPEN
+    return MODE_KNOWN if name else MODE_NONE
+
+
+def ip_address():
+    try:
+        out = nmcli("-t", "-f", "IP4.ADDRESS", "device", "show", IFACE)
+    except NmcliError:
+        return None
+    for line in out.splitlines():
+        fields = split_terse(line)
+        if len(fields) >= 2 and fields[1]:
+            return fields[1].split("/")[0]
+    return None
+
+
+def connection_names():
+    names = []
+    for line in nmcli("-t", "-f", "NAME,TYPE", "connection", "show").splitlines():
+        fields = split_terse(line)
+        if len(fields) >= 2 and fields[1] == "802-11-wireless":
+            names.append(fields[0])
+    return names
+
+
+def saved_networks():
+    """The saved WiFi client connections: all but the access point and the open network."""
+    names = [n for n in connection_names() if n not in (AP_CONNECTION, OPEN_CONNECTION)]
+    return sorted(names, key=str.lower)
+
+
+def scan_networks(rescan="auto"):
+    """The networks in range, strongest first, each once."""
+    seen = {}
+    out = nmcli("-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", IFACE,
+                "--rescan", rescan)
+    for line in out.splitlines():
+        fields = split_terse(line)
+        if len(fields) < 3 or not fields[0]:
+            continue
+        ssid, signal, security = fields[0], int(fields[1] or 0), fields[2]
+        if ssid not in seen or seen[ssid]["signal"] < signal:
+            seen[ssid] = {"ssid": ssid, "signal": signal, "secure": security not in ("", "--")}
+    return sorted(seen.values(), key=lambda n: -n["signal"])
+
+
+def add_network(ssid, password):
+    """Saves a network; one that is saved already keeps its profile and only changes its
+    security, so that a refused change leaves the working profile."""
+    if ssid in saved_networks():
+        if password:
+            nmcli("connection", "modify", ssid, "802-11-wireless-security.key-mgmt", "wpa-psk",
+                  "802-11-wireless-security.psk", password)
+        else:
+            nmcli("connection", "modify", ssid, "remove", "802-11-wireless-security")
+        return
+    args = ["connection", "add", "type", "wifi", "ifname", IFACE, "con-name", ssid,
+            "ssid", ssid, "connection.autoconnect", "yes"]
+    if password:
+        args += ["802-11-wireless-security.key-mgmt", "wpa-psk",
+                 "802-11-wireless-security.psk", password]
+    nmcli(*args)
+
+
+def remove_network(name):
+    if name not in saved_networks():
+        raise NmcliError(f"unknown network: {name}")
+    nmcli("connection", "delete", name)
+
+
+def persist():
+    """Writes the saved networks through the read-only root's overlay; see spink-persist."""
+    if os.access(PERSIST, os.X_OK):
+        subprocess.run([PERSIST, NM_CONNECTIONS], check=False)
+
+
+# Switches ---------------------------------------------------------------------------------------
+
+
+class SwitchLock:
+    """One switch at a time, between pinkd's, the boot fallback's and the setup page's."""
+
+    def __enter__(self):
+        LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(LOCK_FILE, "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def wait_for(mode, seconds=CONNECT_TIMEOUT_S):
+    deadline = monotonic() + seconds
+    while True:
+        if current_mode() == mode:
+            return True
+        if monotonic() >= deadline:
+            return False
+        sleep(1)
+
+
+def leave_access_point():
+    try:
+        nmcli("connection", "down", AP_CONNECTION, timeout=15)
+    except NmcliError:
+        pass  # was not active
+
+
+def leave_open_network():
+    """Deletes the profile of the open network, which also leaves it."""
+    if OPEN_CONNECTION in connection_names():
+        try:
+            nmcli("connection", "delete", OPEN_CONNECTION, timeout=15)
+        except NmcliError:
+            pass
+
+
+def switch_to_ap():
+    with SwitchLock():
+        leave_open_network()
+        try:
+            nmcli("connection", "up", AP_CONNECTION)
+        except NmcliError as e:
+            log(f"cannot start the access point: {e}")
+            return False
+        return wait_for(MODE_AP, 10)
+
+
+def switch_to_known():
+    with SwitchLock():
+        leave_access_point()
+        leave_open_network()
+        try:
+            nmcli("device", "wifi", "rescan", "ifname", IFACE, timeout=15)
+        except NmcliError:
+            pass  # a scan right after the access point went down may be refused
+        try:
+            nmcli("device", "connect", IFACE)  # NetworkManager picks the best saved network
+        except NmcliError as e:
+            log(f"no saved network joined: {e}")
+        return wait_for(MODE_KNOWN) or join_open_network()
+
+
+def switch_to_join():
+    """The setup page's switch: a saved or an open network, else the access point again."""
+    return switch_to_known() or switch_to_ap()
+
+
+def strongest_open_network():
+    for attempt in range(SCAN_ATTEMPTS):
+        try:
+            networks = scan_networks("yes")
+        except NmcliError:
+            networks = []
+        open_networks = [n for n in networks if not n["secure"]]
+        if open_networks:
+            return open_networks[0]["ssid"]
+        if attempt + 1 < SCAN_ATTEMPTS:
+            sleep(SCAN_RETRY_S)
+    return None
+
+
+def join_open_network():
+    """Joins the strongest open network in range, with a profile that is not saved."""
+    ssid = strongest_open_network()
+    if ssid is None:
+        log("no open network in range")
+        return False
+    try:
+        nmcli("connection", "add", "type", "wifi", "ifname", IFACE,
+              "con-name", OPEN_CONNECTION, "ssid", ssid,
+              "connection.autoconnect", "no", "save", "no")
+        nmcli("connection", "up", OPEN_CONNECTION)
+    except NmcliError as e:
+        log(f"cannot join the open network {ssid}: {e}")
+        return False
+    log(f"joined the open network {ssid}")
+    return wait_for(MODE_OPEN)
+
+
+def switch_to_open():
+    with SwitchLock():
+        leave_access_point()
+        leave_open_network()
+        return join_open_network()
+
+
+def fallback():
+    """At boot: when no saved network is connected after FALLBACK_AFTER_S, the strongest open
+    network, else the access point. A connection lost later is left to NetworkManager's
+    reconnects."""
+    deadline = monotonic() + FALLBACK_AFTER_S
+    while monotonic() < deadline:
+        if connected():
+            return True
+        sleep(2)
+    log(f"no saved network after {FALLBACK_AFTER_S} s, trying an open network")
+    if switch_to_open():
+        return True
+    log("no open network, starting the access point")
+    return switch_to_ap()
+
+
+# Setup page -------------------------------------------------------------------------------------
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "spink-net"
+
+    def send_json(self, data, status=HTTPStatus.OK):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_error_json(self, message, status=HTTPStatus.BAD_REQUEST):
+        self.send_json({"error": message}, status)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_BODY:
+            raise ValueError("bad request size")
+        data = json.loads(self.rfile.read(length))
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        return data
+
+    def require_ap_mode(self):
+        if current_mode() != MODE_AP:
+            self.send_error_json("Changes are only possible while the module's access point is up.",
+                                 HTTPStatus.FORBIDDEN)
+            return False
+        return True
+
+    def redirect_home(self):
+        # The access point's address is fixed; a lookup would fork nmcli for every probe.
+        self.send_response(HTTPStatus.FOUND)
+        self.send_header("Location", f"http://{AP_ADDRESS}/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, fmt, *args):
+        pass  # keeps the journal quiet
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            self.serve_page()
+        elif path == "/api/status":
+            try:
+                connection = active_connection()
+            except NmcliError:
+                connection = None
+            self.send_json({"mode": current_mode(), "connection": connection, "ip": ip_address()})
+        elif path == "/api/networks":
+            try:
+                self.send_json({"saved": saved_networks()})
+            except NmcliError as e:
+                self.send_error_json(str(e), HTTPStatus.INTERNAL_SERVER_ERROR)
+        elif path == "/api/scan":
+            try:
+                self.send_json({"visible": scan_networks()})
+            except NmcliError as e:
+                self.send_error_json(str(e), HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self.redirect_home()  # captive portal: phones open the setup page by themselves
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path not in ("/api/networks", "/api/mode"):
+            self.send_error_json("not found", HTTPStatus.NOT_FOUND)
+            return
+        try:
+            data = self.read_json()
+        except ValueError:
+            self.send_error_json("invalid JSON")
+            return
+        if not self.require_ap_mode():
+            return
+
+        if path == "/api/networks":
+            ssid = str(data.get("ssid", ""))
+            password = str(data.get("password", ""))
+            if not 1 <= len(ssid.encode()) <= 32 or ssid in (AP_CONNECTION, OPEN_CONNECTION):
+                self.send_error_json("The network name must be 1 to 32 bytes long.")
+                return
+            if password and not 8 <= len(password) <= 63:
+                self.send_error_json("The password must be 8 to 63 characters, or none.")
+                return
+            try:
+                add_network(ssid, password)
+            except NmcliError as e:
+                self.send_error_json(str(e), HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            persist()
+            log(f"network saved: {ssid}")
+            self.send_json({"saved": saved_networks()})
+        else:
+            if data.get("mode") != MODE_KNOWN:
+                self.send_error_json("mode must be 'known'")
+                return
+            # Answered first: leaving the access point drops this very connection.
+            self.send_json({"switching": MODE_KNOWN})
+            start_switch("join")
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        prefix = "/api/networks/"
+        if not path.startswith(prefix):
+            self.send_error_json("not found", HTTPStatus.NOT_FOUND)
+            return
+        if not self.require_ap_mode():
+            return
+        name = unquote(path[len(prefix):])
+        try:
+            remove_network(name)
+        except NmcliError as e:
+            self.send_error_json(str(e))
+            return
+        persist()
+        log(f"network removed: {name}")
+        self.send_json({"saved": saved_networks()})
+
+    def serve_page(self):
+        try:
+            body = (WWW_DIR / "index.html").read_bytes()
+        except OSError:
+            self.send_error_json("setup page not installed", HTTPStatus.NOT_FOUND)
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def start_switch(command):
+    """Runs `spink-net COMMAND` a second after the answer has gone out, in a transient unit of
+    its own: leaving the access point stops the setup page's unit, and every process in it."""
+    try:
+        subprocess.run(["systemd-run", "--collect", f"--unit=spink-net-{command}",
+                        "--on-active=1", SELF, command], check=True, capture_output=True,
+                       text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"cannot start `spink-net {command}`: {e}")
+
+
+def run_setup(port=HTTP_PORT):
+    server = ThreadingHTTPServer(("", port), Handler)
+    server.daemon_threads = True
+    log(f"setup page on port {port}")
+    server.serve_forever()
+
+
+# Command line -----------------------------------------------------------------------------------
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=["ap", "known", "open", "join", "fallback", "setup"])
+    command = parser.parse_args(argv).command
+    if command == "setup":
+        run_setup()
+        return 0
+    switch = {"ap": switch_to_ap, "known": switch_to_known, "open": switch_to_open,
+              "join": switch_to_join, "fallback": fallback}[command]
+    try:
+        reached = switch()
+    except NmcliError as e:
+        log(str(e))
+        return 1
+    log(f"{command}: {'reached' if reached else 'not reached'}, mode {current_mode()}")
+    return 0 if reached else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

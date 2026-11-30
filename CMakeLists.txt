@@ -179,7 +179,7 @@ set(
     ${src_ui_none_SRCS}
 )
 
-add_library( pink_engine STATIC src/Engine.cpp src/Engine.h src/DropoutCounter.h src/AudioWatchdog.h src/PlayStateFile.h src/TimingDiagnostics.h src/Debouncer.h src/QuadratureDecoder.h src/OffsetFilter.h src/SoftShutdown.h src/TurnSpeed.h src/SettingsFile.h src/DisplayText.h src/SaveDelay.h )
+add_library( pink_engine STATIC src/Engine.cpp src/Engine.h src/DropoutCounter.h src/AudioWatchdog.h src/PlayStateFile.h src/TimingDiagnostics.h src/Debouncer.h src/QuadratureDecoder.h src/OffsetFilter.h src/PeersPage.h src/ModeSwitch.cpp src/ModeSwitch.h src/RunHelper.cpp src/RunHelper.h src/TurnSpeed.h src/SettingsFile.h src/DisplayText.h src/SaveDelay.h )
 target_include_directories( pink_engine PUBLIC src )
 target_link_libraries( pink_engine PUBLIC Ableton::Link )
 
@@ -211,13 +211,15 @@ endif()
 
 if(PINK_BUILD_TESTS)
   enable_testing()
-  add_executable( pink_tests tests/main.cpp tests/EngineTest.cpp tests/DropoutCounterTest.cpp tests/AudioWatchdogTest.cpp tests/PlayStateFileTest.cpp tests/TimingDiagnosticsTest.cpp tests/DebouncerTest.cpp tests/QuadratureDecoderTest.cpp tests/OffsetFilterTest.cpp tests/StartDiagnosticsTest.cpp tests/StartHoldTest.cpp tests/DacTimeFilterTest.cpp tests/SoftShutdownTest.cpp tests/TurnSpeedTest.cpp tests/SettingsFileTest.cpp tests/DisplayTextTest.cpp tests/SaveDelayTest.cpp )
+  add_executable( pink_tests tests/main.cpp tests/EngineTest.cpp tests/DropoutCounterTest.cpp tests/AudioWatchdogTest.cpp tests/PlayStateFileTest.cpp tests/TimingDiagnosticsTest.cpp tests/DebouncerTest.cpp tests/QuadratureDecoderTest.cpp tests/OffsetFilterTest.cpp tests/StartDiagnosticsTest.cpp tests/StartHoldTest.cpp tests/DacTimeFilterTest.cpp tests/PeersPageTest.cpp tests/ModeSwitchTest.cpp tests/RunHelperTest.cpp tests/TurnSpeedTest.cpp tests/SettingsFileTest.cpp tests/DisplayTextTest.cpp tests/SaveDelayTest.cpp )
   target_include_directories( pink_tests PRIVATE ${PINK_ROOT_DIR}/tests/third_party/catch )
   target_link_libraries( pink_tests PRIVATE pink_engine )
   # The tests build at -O1: at -O3 they take over 40 minutes on the Pi Zero.
   # pink_engine, the code under test, keeps the flags of the build.
   target_compile_options( pink_tests PRIVATE -O1 )
   add_test( NAME pink_tests COMMAND pink_tests )
+  add_test( NAME spink_net_tests COMMAND python3 ${PINK_ROOT_DIR}/tests/test_spink_net.py )
+  add_test( NAME spink_persist_tests COMMAND python3 ${PINK_ROOT_DIR}/tests/test_spink_persist.py )
 endif()
 
 # Install ---------------------------------------------------------------------------------------- #
@@ -225,4 +227,15 @@ endif()
 if(UNIX AND NOT APPLE)
   install(TARGETS pink DESTINATION /usr/sbin COMPONENT binaries)
   install(FILES ${PINK_ROOT_DIR}/support/systemd/pinkd.service DESTINATION /etc/systemd/system/ )
+  # The WiFi modes: spink-net, the setup page, NetworkManager's hooks, the two units.
+  install(PROGRAMS ${PINK_ROOT_DIR}/support/network/spink-net
+    ${PINK_ROOT_DIR}/support/spink-persist DESTINATION /usr/local/bin )
+  install(FILES ${PINK_ROOT_DIR}/support/network/www/index.html
+    DESTINATION /usr/local/share/spink-net/www )
+  install(PROGRAMS ${PINK_ROOT_DIR}/support/network/NetworkManager/dispatcher.d/90-spink-net
+    DESTINATION /etc/NetworkManager/dispatcher.d )
+  install(FILES ${PINK_ROOT_DIR}/support/network/NetworkManager/dnsmasq-shared.d/spink-captive.conf
+    DESTINATION /etc/NetworkManager/dnsmasq-shared.d )
+  install(FILES ${PINK_ROOT_DIR}/support/systemd/spink-net-fallback.service
+    ${PINK_ROOT_DIR}/support/systemd/spink-setup.service DESTINATION /etc/systemd/system/ )
 endif()

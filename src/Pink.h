@@ -70,6 +70,12 @@ public:
   /// nothing when none was due or the write failed.
   std::optional<SettingsFile::Settings> saveChangedSettings(bool atExit_ = false);
 
+  /// The settings file's directory; empty outside systemd.
+  const std::string& settingsDirectory() const
+  {
+    return m_settingsFile.directory();
+  }
+
   /// Asks systemd to power the Pi off, without waiting; systemd then stops pinkd. False when
   /// the request failed. Only on Linux: elsewhere it does nothing and returns false.
   bool powerOff();

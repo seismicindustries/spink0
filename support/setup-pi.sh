@@ -13,6 +13,9 @@
 ## - The full UART (PL011) on GPIO14 at MIDI rate; Bluetooth gives it up.
 ## - No serial console, so boot messages never reach the MIDI out jack.
 ## - ALSA's default device is the PWM audio card, not HDMI.
+## - The module's access point, a NetworkManager profile that spink-net starts.
+## - No kernels for other Pis, no WiFi firmware for other chips: a Zero W boots the v6 kernel
+##   and has a Broadcom chip, and every kernel update rewrites each installed kernel.
 ##
 
 set -e
@@ -82,6 +85,39 @@ ctl.!default {
 }
 EOF
 echo "asound.conf: default device is the Headphones card"
+
+## The access point spink-XXXX (the last 4 hex digits of the WiFi MAC), open, without a
+## password: with WPA2 the Zero W rejects every client's key (an invalid MIC in message 2 of the
+## 4-way handshake, though the key is right). NetworkManager never starts it by itself: an
+## access point is always available, so it could win over a client network not scanned yet.
+## Settings from seismic industries' spink0 (commit 8c34836).
+if ! nmcli -t -f NAME connection show | grep -qx spink-ap; then
+  SUFFIX=$(tr -d ':' < /sys/class/net/wlan0/address | tail -c 5)
+  nmcli connection add type wifi ifname wlan0 con-name spink-ap autoconnect no \
+    ssid "spink-$SUFFIX" \
+    802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 \
+    ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled >/dev/null
+  echo "NetworkManager: access point spink-$SUFFIX added (open)"
+fi
+## A profile made with a password loses it.
+if [ -n "$(nmcli -g 802-11-wireless-security.key-mgmt connection show spink-ap 2>/dev/null)" ]
+then
+  nmcli connection modify spink-ap remove 802-11-wireless-security
+  echo "NetworkManager: access point open, without a password"
+fi
+
+## Packages the module never uses (about 400 MB of kernels, 200 MB of firmware); only those
+## installed, so that a second run removes nothing.
+REMOVE=$(dpkg-query -W -f='${binary:Package} ${Status}\n' \
+  'linux-image-rpi-v7' 'linux-image-rpi-v8' 'linux-headers-rpi-v7' \
+  'linux-image-*-rpi-v7' 'linux-image-*-rpi-v8' 'linux-headers-*-rpi-v7' \
+  firmware-atheros firmware-mediatek firmware-realtek firmware-libertas mkvtoolnix 2>/dev/null \
+  | awk '/ install ok installed$/ {print $1}')
+if [ -n "$REMOVE" ]; then
+  apt-get purge -y $REMOVE
+  echo "removed: $(echo $REMOVE)"
+fi
+apt-get clean
 
 ## cloud-init provisions the first boot only.
 if [ -d /etc/cloud ] && [ ! -e /etc/cloud/cloud-init.disabled ]; then

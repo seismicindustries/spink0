@@ -64,6 +64,12 @@ public:
     return SettingsFile(directory == nullptr ? std::string() : std::string(directory));
   }
 
+  /// The directory of the file; empty when the file is off.
+  const std::string& directory() const
+  {
+    return m_directory;
+  }
+
   /// The settings in the file; each setting the file does not hold in a readable line keeps
   /// its default.
   Settings load() const

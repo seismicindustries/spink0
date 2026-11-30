@@ -21,6 +21,8 @@ Changes over spink0:
 - Buttons act on the push, debounced; the encoder steps once per detent (was once per two).
 - CPU load at rest about 13 % of the core (was about 50 %).
 - Lost pulses and audio dropouts logged once a minute; host tests.
+- WiFi modes on the module: the saved networks, its own access point with a setup page, the
+  first open network in range.
 
 ## Outputs
 
@@ -68,10 +70,18 @@ Hardware remove that second.
   across power cycles; a new module starts in `FrEE`. Switched to `FrEE`, the module stops.
 - **Settings:** the latency and the transport setting are saved 2 s after the last turn of
   the encoder, and at the switch-off with `OFF`.
-- **Switching off:** on the peers page, turn the encoder until the display shows `OFF`, then
-  push run: the display shows `---` while the Pi shuts down, and goes dark. Switch the case off
-  a few seconds after that. `OFF` goes back to the peer count after 5 s, at the next turn, or
-  at the next page. Switching the case off while the Pi runs can damage its SD card.
+- **Peers page:** the number of Link peers. Turning the encoder clockwise steps through `OFF`,
+  `AP` and `nEt` and back to the peer count, counter-clockwise the other way; a push of
+  run applies the label shown. A label goes back to the peer count after 5 s without a push,
+  and at the next page.
+  - **Switching off:** `OFF`, then run: the display shows `---` while the Pi shuts down, and
+    goes dark. Switch the case off a few seconds after that. Switching the case off while the
+    Pi runs can damage its SD card.
+  - **WiFi modes:** `AP` and `nEt` (see Network). The label of the mode the module is
+    in shows with its dot, e.g. `nEt.`. While a switch runs, its label blinks; then the peer
+    count comes back, or `Err` for 5 s when the switch failed. Meanwhile, and while `Err`
+    shows, run does nothing on the peers page; on the other pages it starts and stops the
+    outputs as always.
 
 ## Setting up a module
 
@@ -89,10 +99,12 @@ Hardware remove that second.
    sudo reboot
    ```
    `setup-pi.sh` switches on the PWM audio on GPIO18/13 and the full UART on GPIO14 for the
-   MIDI out jack, removes the serial console, switches Bluetooth off and makes the PWM audio
-   ALSA's default device. It keeps GPIO18/13 high while the Pi boots, so that the jacks stay
-   idle (pinkd switches them to PWM once its audio runs), and turns cloud-init off after
-   the first boot. Running it again changes nothing.
+   MIDI out jack, removes the serial console, switches Bluetooth off, makes the PWM audio
+   ALSA's default device, adds the module's access point (see Network) and removes the
+   kernels for other Pis and the WiFi firmware for other chips. It keeps
+   GPIO18/13 high while the Pi boots, so that the jacks stay idle (pinkd switches them to PWM
+   once its audio runs), and turns cloud-init off after the first boot. Running it again
+   changes nothing.
 4. Build, test and install:
    ```
    cd SPinkZ
@@ -111,19 +123,42 @@ Hardware remove that second.
   not helped.
 - The Pi Zero has a single core: an SSH login can cause audio dropouts. Keep sessions short
   while the clock matters.
+- **Read-only root:** `sudo support/root-ro.sh on`, then a reboot. The root file system then
+  stays read-only, so that switching the case off cannot damage it; every other write lands
+  in RAM and is gone at the next power-on. The settings and the saved WiFi networks are still
+  kept: `spink-persist` writes them through, with the root writable for a few milliseconds per
+  change. Before an update (`./install.sh`, apt): `sudo support/root-ro.sh off`, reboot,
+  update, `sudo support/root-ro.sh on`, reboot. `sudo support/root-ro.sh status` tells the
+  current state.
 
 ## Network
 
 Link finds its peers on the local network. The module and Live must be on the same network,
-and the network must let its clients reach each other; many public networks do not. The
-module uses NetworkManager, so a network is added with
-`sudo nmcli --ask device wifi connect <SSID>`.
+and the network must let its clients reach each other; many public networks do not.
+
+The module has two WiFi modes, switched on the peers page:
+
+- `nEt`: a saved network in range; NetworkManager picks the best one. When none is in range,
+  the strongest open network, joined without saving it. At power-on the module joins one by
+  itself.
+- `AP`: the module's own access point, `spink-XXXX` (the last four hex digits of its WiFi MAC
+  address), open, without a password. A phone that joins it opens the setup page by itself
+  (or `http://10.42.0.1/`), where networks are added and removed, and where a button joins a
+  saved or an open network (the module starts its access point again when none is in range).
+  Anyone in range can join
+  the access point and change the networks, and a WiFi password typed on the setup page
+  crosses the air unencrypted: switch to `AP` where nobody listens, and back to `nEt` after.
+
+When no network is connected 60 s after power-on, the module tries the strongest open
+network in range, and when there is none, it starts its access point. A
+connection lost later is left to NetworkManager, which reconnects by itself; the access point
+stays down then.
+
+A network can also be added over SSH: `sudo nmcli --ask device wifi connect <SSID>`.
 
 ## Not done yet
 
 - MIDI clock on the MIDI out jack. The hardware is there (GPIO14).
-- Switching between WiFi networks and an access point on the module. The mode-switch
-  scripts in `support/modeswitch` were written for an older OS and are not installed.
 
 ## Development
 
@@ -161,6 +196,8 @@ is 3.3 V too. Connect the pull-ups to 3.3 V only: 5 V on a GPIO pin can destroy 
 - pink-0: Vincenzo Pacella (shaduzlabs). The software is under the MIT licence
   (`LICENSE-SW`).
 - spink0: seismic industries, Raffael Segmueller and Lukas Preisig (`contributors.txt`).
+  `support/network` (`spink-net`, the setup page, the access point's settings) is adapted
+  from seismic industries' rework of spink0 (2026, commit 8c34836), under the MIT licence.
 - The hardware is under Creative Commons Attribution-NonCommercial-ShareAlike 3.0
   (`LICENSE-HW`).
 - Ableton Link (`modules/link`) has its own licence, GPLv2 or later, or a proprietary licence

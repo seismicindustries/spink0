@@ -132,7 +132,7 @@ if [ $platform == "linux-rpi" ];
     fi
     sudo cmake --install build
     sudo systemctl daemon-reload
-    sudo systemctl enable pinkd.service
+    sudo systemctl enable pinkd.service spink-net-fallback.service
     sudo systemctl restart pinkd.service
 fi
 

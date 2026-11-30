@@ -8,6 +8,7 @@
 #include "Pink.h"
 
 #include <cstdlib>
+#include <iostream>
 
 // -------------------------------------------------------------------------------------------------
 
@@ -298,6 +299,9 @@ std::optional<SettingsFile::Settings> Pink::saveChangedSettings(const bool atExi
   }
   if (!m_settingsFile.save(settings))
   {
+    std::cerr << "pinkd: the settings were not saved; trying again" << std::endl;
+    std::lock_guard<std::mutex> lock(m_mtxRunning);
+    m_saveDelay.changed(SaveDelay::Clock::now()); // a failed write is tried again
     return std::nullopt;
   }
   return settings;

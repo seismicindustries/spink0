@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iterator>
 #include <sstream>
 #include <vector>
@@ -58,7 +59,7 @@ const unsigned kPinPwmReset{13};
 const unsigned kInputs[] = {kPinBtnRun, kPinBtnEncoder, kPinEncoderA, kPinEncoderB};
 /// @}
 
-/// The steady clock, as Debouncer and SoftShutdown count time.
+/// The steady clock, as Debouncer and PeersPage count time.
 std::chrono::microseconds steadyNow()
 {
   using namespace std::chrono;
@@ -82,6 +83,14 @@ const uint8_t kSmallY{0b01101110}; // G F D C B
 /// An LED blinks at 2 Hz while its second page shows: the length LED on the latency page,
 /// the ppqn LED on the transport page.
 const std::chrono::microseconds kLedBlink{250000};
+
+/// spink-net switches the WiFi modes; NetworkManager's dispatcher script 90-spink-net keeps
+/// the mode the module is in (ap, known, open or none) in the mode file.
+const char* const kModeSwitchHelper = "/usr/local/bin/spink-net";
+const char* const kNetworkModeFile = "/run/spink-net/mode";
+
+/// A mode's label shows the dot on its last digit while the module is in that mode.
+const unsigned kModeDotDigit{3};
 
 const uint8_t kDisplayFontData[] = {
 #include "Font7Seg.h"
@@ -160,6 +169,7 @@ UserInterfacePiZero::UserInterfacePiZero(std::shared_ptr<Pink> pink_)
   , m_gpio(outputLines(), std::vector<unsigned>(std::begin(kInputs), std::end(kInputs)))
   , m_runButton(kButtonReleaseSettle)
   , m_encoderButton(kButtonReleaseSettle)
+  , m_modeSwitch(kModeSwitchHelper)
   , m_displayPasses(kDisplayLatePass)
   , m_displayState(DisplayState::tempo)
 {
@@ -294,6 +304,7 @@ void UserInterfacePiZero::display(double value_)
     std::lock_guard<std::mutex> lock(m_mtxDisplay);
     m_displayString = strFill + strValue;
     m_displayShowDot = showDot;
+    m_displayDotDigit = 2;
   }
 }
 
@@ -381,7 +392,8 @@ void UserInterfacePiZero::registerCallbacks()
       }
       case DisplayState::peers:
       {
-        m_softShutdown.turn(steadyNow());
+        readNetworkMode();
+        m_peersPage.turn(clockwise_, steadyNow());
         m_updateUI.store(true);
         break;
       }
@@ -392,12 +404,30 @@ void UserInterfacePiZero::registerCallbacks()
   });
 
   onRunButtonPressed([this]() {
-    if (m_displayState == DisplayState::peers && m_softShutdown.push())
+    if (m_displayState == DisplayState::peers)
     {
-      m_powerOffRequested.store(true); // pinkd's main loop asks systemd
-      m_updateUI.store(true);
+      if (m_peersPage.runIgnored())
+      {
+        return;
+      }
+      using Entry = PeersPage::Entry;
+      switch (m_peersPage.push())
+      {
+        case Entry::off:
+          m_powerOffRequested.store(true); // pinkd's main loop asks systemd
+          m_updateUI.store(true);
+          return;
+        case Entry::accessPoint:
+          startModeSwitch(ModeSwitch::Mode::accessPoint);
+          return;
+        case Entry::knownNetworks:
+          startModeSwitch(ModeSwitch::Mode::knownNetworks);
+          return;
+        default:
+          break; // the peer count: run starts or stops, as on every page
+      }
     }
-    else if (!m_softShutdown.requested())
+    if (!m_peersPage.requested())
     {
       m_pink->togglePlay();
     }
@@ -405,7 +435,7 @@ void UserInterfacePiZero::registerCallbacks()
 
   onEncoderButtonPressed([this]() {
 
-    m_softShutdown.leavePage();
+    m_peersPage.leavePage();
     if (m_displayState == DisplayState::tempo)
     {
       m_displayState = DisplayState::length;
@@ -451,16 +481,36 @@ void UserInterfacePiZero::hardwareIO()
       m_pwmOn = true;
     }
     readInputs();
-    const bool blinking = m_displayState == DisplayState::latency
+    const bool modeBlinking = m_displayState == DisplayState::peers && m_peersPage.switching();
+    const bool blinking = modeBlinking || m_displayState == DisplayState::latency
                           || m_displayState == DisplayState::transport;
     if (blinking && steadyNow() - m_blinkAt >= kLedBlink)
     {
       m_blinkAt = steadyNow();
       m_blinkOn = !m_blinkOn;
-      setLed(m_displayState == DisplayState::latency ? Led::length : Led::ppqn, m_blinkOn);
+      if (modeBlinking)
+      {
+        m_updateUI.store(true);
+      }
+      else
+      {
+        setLed(m_displayState == DisplayState::latency ? Led::length : Led::ppqn, m_blinkOn);
+      }
     }
-    if (m_softShutdown.update(steadyNow()))
+    if (m_peersPage.update(steadyNow()))
     {
+      m_updateUI.store(true);
+    }
+    if (m_powerOffFailed.exchange(false))
+    {
+      m_peersPage.requestFailed();
+      m_updateUI.store(true);
+    }
+    const auto switched = m_modeSwitch.take();
+    if (switched == ModeSwitch::Result::succeeded || switched == ModeSwitch::Result::failed)
+    {
+      m_peersPage.switchEnded(switched == ModeSwitch::Result::succeeded, steadyNow());
+      readNetworkMode();
       m_updateUI.store(true);
     }
     if (m_updateUI.exchange(false))
@@ -469,14 +519,16 @@ void UserInterfacePiZero::hardwareIO()
     }
     std::string displayString;
     bool showDot = false;
+    unsigned dotDigit = 0;
     {
       std::lock_guard<std::mutex> lock(m_mtxDisplay);
       displayString = m_displayString;
       showDot = m_displayShowDot;
+      dotDigit = m_displayDotDigit;
     }
 
     const char digit = currentDigit < displayString.size() ? displayString[currentDigit] : ' ';
-    writeToDisplay(m_gpio, currentDigit, digit, showDot && currentDigit == 2);
+    writeToDisplay(m_gpio, currentDigit, digit, showDot && currentDigit == dotDigit);
     currentDigit = (currentDigit + 1) % kDisplayNumDigits;
 
 
@@ -516,6 +568,7 @@ void UserInterfacePiZero::updateUI()
       std::lock_guard<std::mutex> lock(m_mtxDisplay);
       m_displayString = sl::pi::latencyText(m_pink->latency());
       m_displayShowDot = true;
+      m_displayDotDigit = 2;
       break;
     }
     case DisplayState::ppqn:
@@ -540,19 +593,77 @@ void UserInterfacePiZero::updateUI()
       setLed(Led::tempo, false);
       setLed(Led::length, false);
       setLed(Led::ppqn, false);
-      if (m_softShutdown.requested() || m_softShutdown.offShown())
+      using Entry = PeersPage::Entry;
+      const Entry shown = m_peersPage.shown();
+      if (m_peersPage.requested())
       {
-        display(std::string(m_softShutdown.requested() ? "---" : "OFF"));
-        break;
+        display(std::string("---"));
       }
-      std::stringstream ss;
-      ss << m_numPeers << "P";
-      display(ss.str());
+      else if (shown == Entry::off)
+      {
+        display(std::string("OFF"));
+      }
+      else if (shown == Entry::error)
+      {
+        display(std::string("Err"));
+      }
+      else if (shown != Entry::peers)
+      {
+        displayMode(shown);
+      }
+      else
+      {
+        std::stringstream ss;
+        ss << m_numPeers << "P";
+        display(ss.str());
+      }
       break;
     }
     default:
       break;
   }
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void UserInterfacePiZero::startModeSwitch(ModeSwitch::Mode mode_)
+{
+  if (!m_modeSwitch.request(mode_))
+  {
+    m_peersPage.switchEnded(false, steadyNow());
+  }
+  m_blinkAt = steadyNow();
+  m_blinkOn = true;
+  m_updateUI.store(true);
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void UserInterfacePiZero::readNetworkMode()
+{
+  using Entry = PeersPage::Entry;
+  std::ifstream file(kNetworkModeFile);
+  std::string mode;
+  file >> mode;
+  m_networkMode = mode == "ap"                        ? Entry::accessPoint
+                  : mode == "known" || mode == "open" ? Entry::knownNetworks
+                                                      : Entry::peers;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void UserInterfacePiZero::displayMode(PeersPage::Entry entry_)
+{
+  using Entry = PeersPage::Entry;
+  if (m_peersPage.switching() && !m_blinkOn)
+  {
+    display(std::string());
+    return;
+  }
+  display(std::string(entry_ == Entry::accessPoint ? "AP" : "nEt"));
+  std::lock_guard<std::mutex> lock(m_mtxDisplay);
+  m_displayShowDot = entry_ == m_networkMode;
+  m_displayDotDigit = kModeDotDigit;
 }
 
 // -------------------------------------------------------------------------------------------------
