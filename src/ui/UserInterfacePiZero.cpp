@@ -7,6 +7,8 @@
 
 #include "ui/UserInterfacePiZero.h"
 
+#include "DisplayText.h"
+
 #include <chrono>
 #include <cmath>
 #include <iterator>
@@ -77,8 +79,9 @@ std::vector<unsigned> outputLines()
 const uint8_t kSmallC{0b01011000}; // G E D
 const uint8_t kSmallY{0b01101110}; // G F D C B
 
-/// The ppqn LED blinks at 2 Hz while the transport page shows.
-const std::chrono::microseconds kTransportBlink{250000};
+/// An LED blinks at 2 Hz while its second page shows: the length LED on the latency page,
+/// the ppqn LED on the transport page.
+const std::chrono::microseconds kLedBlink{250000};
 
 const uint8_t kDisplayFontData[] = {
 #include "Font7Seg.h"
@@ -328,10 +331,8 @@ void UserInterfacePiZero::registerCallbacks()
     {
       case DisplayState::tempo:
       {
-        auto tempo = m_pink->tempo();
-        float step = 0.25 * (clockwise_ ? 1. : -1.);
-        tempo += step;
-        m_pink->setTempo(tempo);
+        const double step = tempoStep(m_lastTurnSpeed);
+        m_pink->setTempo(m_pink->tempo() + (clockwise_ ? step : -step));
         break;
       }
 
@@ -343,6 +344,13 @@ void UserInterfacePiZero::registerCallbacks()
         {
           m_pink->setLoopLength(loopLength);
         }
+        break;
+      }
+      case DisplayState::latency:
+      {
+        const auto step = latencyStep(m_lastTurnSpeed);
+        m_pink->setLatency(m_pink->latency() + (clockwise_ ? step : -step));
+        m_updateUI.store(true);
         break;
       }
       case DisplayState::ppqn:
@@ -404,6 +412,10 @@ void UserInterfacePiZero::registerCallbacks()
     }
     else if (m_displayState == DisplayState::length)
     {
+      m_displayState = DisplayState::latency;
+    }
+    else if (m_displayState == DisplayState::latency)
+    {
       m_displayState = DisplayState::ppqn;
     }
     else if (m_displayState == DisplayState::ppqn)
@@ -439,11 +451,13 @@ void UserInterfacePiZero::hardwareIO()
       m_pwmOn = true;
     }
     readInputs();
-    if (m_displayState == DisplayState::transport && steadyNow() - m_blinkAt >= kTransportBlink)
+    const bool blinking = m_displayState == DisplayState::latency
+                          || m_displayState == DisplayState::transport;
+    if (blinking && steadyNow() - m_blinkAt >= kLedBlink)
     {
       m_blinkAt = steadyNow();
       m_blinkOn = !m_blinkOn;
-      setLed(Led::ppqn, m_blinkOn);
+      setLed(m_displayState == DisplayState::latency ? Led::length : Led::ppqn, m_blinkOn);
     }
     if (m_softShutdown.update(steadyNow()))
     {
@@ -492,6 +506,16 @@ void UserInterfacePiZero::updateUI()
       setLed(Led::length, true);
       setLed(Led::ppqn, false);
       display(m_engineLoopLength);
+      break;
+    }
+    case DisplayState::latency:
+    {
+      setLed(Led::tempo, false);
+      setLed(Led::length, m_blinkOn);
+      setLed(Led::ppqn, false);
+      std::lock_guard<std::mutex> lock(m_mtxDisplay);
+      m_displayString = sl::pi::latencyText(m_pink->latency());
+      m_displayShowDot = true;
       break;
     }
     case DisplayState::ppqn:
@@ -586,6 +610,7 @@ void UserInterfacePiZero::readInputs()
   const int step = m_encoder.sample(high[2], high[3]);
   if (step != 0)
   {
+    m_lastTurnSpeed = m_turnSpeed.detent(step > 0, now);
     encoderChanged(step > 0, m_encoderButton.pressed());
   }
 }

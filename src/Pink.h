@@ -9,11 +9,13 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #include <ableton/Link.hpp>
 
 #include "Audio.h"
 #include "PlayStateFile.h"
+#include "SaveDelay.h"
 #include "SettingsFile.h"
 #include "StartHold.h"
 
@@ -57,10 +59,16 @@ public:
   bool startStopSync();
   void setStartStopSync(bool /*enabled_*/);
 
-  /// Writes the settings file after a setting changed. Main loop: the write syncs to the
-  /// SD card, which would stall the display thread that changes the settings. True when it
-  /// wrote the file.
-  bool saveChangedSettings();
+  /// The latency set on the latency page, kept in the settings file and held within the
+  /// page's range; see Engine::setCalibrationLatency.
+  std::chrono::microseconds latency();
+  void setLatency(std::chrono::microseconds /*latency_*/);
+
+  /// Writes the settings file SaveDelay::k_delay after the last change, or with @p atExit_ at
+  /// once when a change is pending. Main loop: the write syncs to the SD card, which would
+  /// stall the display thread that changes the settings. Returns the settings written;
+  /// nothing when none was due or the write failed.
+  std::optional<SettingsFile::Settings> saveChangedSettings(bool atExit_ = false);
 
   /// Asks systemd to power the Pi off, without waiting; systemd then stops pinkd. False when
   /// the request failed. Only on Linux: elsewhere it does nothing and returns false.
@@ -151,7 +159,7 @@ private:
   PlayStateFile m_playState;
   SettingsFile m_settingsFile;
   SettingsFile::Settings m_settings; ///< under m_mtxRunning
-  bool m_settingsChanged{false};     ///< under m_mtxRunning
+  SaveDelay m_saveDelay;             ///< under m_mtxRunning
   StartHold m_startHold;
 
   Listeners m_listeners;

@@ -33,7 +33,7 @@ Engine::Engine(Link& link)
   : m_link(link)
   , m_sampleRate(44100.)
   , m_outputLatency{}
-  , m_engineDataShared({0., false, false, 4., false, false})
+  , m_engineDataShared({0., false, false, 4., false, false, std::chrono::microseconds{0}})
   , m_engineDataLockFree(m_engineDataShared)
   , m_timeAtLastClick{}
   , m_timeAtLastReset{}
@@ -169,7 +169,9 @@ std::chrono::microseconds Engine::syncStartTime(std::chrono::microseconds now) c
 {
   // Two buffers: the buffer being rendered at the push, and the callback's own jitter.
   const double buffersUs = 2e6 * static_cast<double>(m_bufferClock.size()) / m_sampleRate;
-  return now + m_outputLatency + std::chrono::microseconds(llround(buffersUs));
+  std::lock_guard<std::mutex> lock(m_engineDataGuard);
+  return now + m_outputLatency + m_engineDataShared.calibrationLatency
+         + std::chrono::microseconds(llround(buffersUs));
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -178,6 +180,14 @@ void Engine::setStartStopSync(bool enabled)
 {
   std::lock_guard<std::mutex> lock(m_engineDataGuard);
   m_engineDataShared.startStopSync = enabled;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Engine::setCalibrationLatency(std::chrono::microseconds latency)
+{
+  std::lock_guard<std::mutex> lock(m_engineDataGuard);
+  m_engineDataShared.calibrationLatency = latency;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -223,9 +233,8 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
 
   if (engineData.resetBeatTime)
   {
-    // Reset the timeline so that beat 0 lands at the beginning of
-    // this buffer and clear the flag.
-    timeline.requestBeatAtTime(0, hostTime, engineData.quantum);
+    // Beat 0 on this buffer's first sample, which renders its time plus the latency.
+    timeline.requestBeatAtTime(0, hostTime + engineData.calibrationLatency, engineData.quantum);
   }
 
   if (engineData.requestedTempo > 0)
@@ -241,8 +250,9 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   {
     m_offsetFilter.reset();
   }
-  const auto shift = m_offsetFilter.buffer(
-    hostTime, timeline.beatAtTime(hostTime, engineData.quantum), timeline.tempo());
+  const auto beat = timeline.beatAtTime(hostTime, engineData.quantum);
+  const auto shift =
+    m_offsetFilter.buffer(hostTime, beat, timeline.tempo()) + engineData.calibrationLatency;
   // The pulse timers count in the shifted time too, so that a pulse keeps its length.
   m_timeAtLastClick += shift - m_shift;
   m_timeAtLastReset += shift - m_shift;
@@ -317,6 +327,7 @@ Engine::Data Engine::pullEngineData()
     m_engineDataLockFree.quantum = m_engineDataShared.quantum;
     m_engineDataLockFree.holdOutputs = m_engineDataShared.holdOutputs;
     m_engineDataLockFree.startStopSync = m_engineDataShared.startStopSync;
+    m_engineDataLockFree.calibrationLatency = m_engineDataShared.calibrationLatency;
 
     m_engineDataGuard.unlock();
   }
@@ -324,6 +335,7 @@ Engine::Data Engine::pullEngineData()
   engineData.quantum = m_engineDataLockFree.quantum;
   engineData.holdOutputs = m_engineDataLockFree.holdOutputs;
   engineData.startStopSync = m_engineDataLockFree.startStopSync;
+  engineData.calibrationLatency = m_engineDataLockFree.calibrationLatency;
 
   return engineData;
 }

@@ -44,6 +44,12 @@ public:
   /// samples the audio thread renders next, so that the start's beat 0 is not missed.
   std::chrono::microseconds syncStartTime(std::chrono::microseconds now) const;
 
+  /// The latency set on the latency page: each sample renders the beat of its output time
+  /// plus this latency, so that a larger latency moves the pulses earlier. It makes up for
+  /// the path after the DAC, which the stream's output latency does not hold. Main thread;
+  /// the audio thread takes it with its next buffer.
+  void setCalibrationLatency(std::chrono::microseconds latency);
+
   /// @name Output hold
   ///
   /// While held, both outputs stay at their idle level; the pulse and loop counts go on.
@@ -93,6 +99,7 @@ private:
     double quantum;
     bool holdOutputs;
     bool startStopSync;
+    std::chrono::microseconds calibrationLatency;
   };
 
   Data pullEngineData();
@@ -151,7 +158,7 @@ private:
   std::chrono::microseconds m_playFrom{std::chrono::microseconds::min()};
   std::chrono::microseconds m_playUntil{std::chrono::microseconds::max()};
   /// @}
-  std::mutex m_engineDataGuard;
+  mutable std::mutex m_engineDataGuard;
   double m_clockMultiplier;
 
   TimingDiagnostics m_timing;

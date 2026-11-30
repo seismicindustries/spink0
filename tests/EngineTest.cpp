@@ -533,19 +533,27 @@ struct SyncedEngine
     state.requestBeatAtTime(0., t0, kQuantum);
     state.setIsPlaying(false, t0);
     link.commitAppSessionState(state);
+    lastCommit = link.clock().micros();
   }
 
-  /// The session starts or stops at @p beat.
+  /// The session starts or stops at @p beat. Link keeps a commit's start/stop state only
+  /// when the commit is stamped later than the one before, to the microsecond
+  /// (selectPreferredStartStopState), so the commit waits for the clock to move on.
   void setPlaying(bool playing, double beat)
   {
+    while (link.clock().micros() <= lastCommit)
+    {
+    }
     auto state = link.captureAppSessionState();
     state.setIsPlaying(playing, state.timeAtBeat(beat, kQuantum));
     link.commitAppSessionState(state);
+    lastCommit = link.clock().micros();
   }
 
   ableton::Link link;
   sl::pi::Engine engine;
   std::chrono::microseconds t0{link.clock().micros()};
+  std::chrono::microseconds lastCommit{0}; ///< the clock just after the last commit
 };
 
 } // namespace
@@ -627,4 +635,100 @@ TEST_CASE("With sync, the run button's start opens on its own beat 0", "[Engine]
   CHECK(startSample >= 1.); // ahead of the next buffer
   CHECK(std::abs(static_cast<double>(clock[0]) - startSample) <= 1.);
   CHECK(reset[0] == clock[0]);
+}
+
+TEST_CASE("A calibration latency moves the pulses earlier by that latency", "[Engine]")
+{
+  const std::chrono::microseconds latency{17000}; // the default latency
+  const double latencySamples = 17000e-6 * kSampleRate;
+  SyncedEngine s;
+  s.engine.setCalibrationLatency(latency);
+  s.setPlaying(true, 0.);
+  const auto r = render(s.engine, s.t0, 0, 3. * kQuantum);
+  const auto clock = pulseStarts(r.clock);
+  const auto reset = pulseStarts(r.reset);
+  REQUIRE(clock.size() >= 2);
+  REQUIRE(!reset.empty());
+  // Sample 0 renders beat 0 plus the latency: the outputs open at the next loop start.
+  const double loopStart = kQuantum * kSamplesPerBeat - latencySamples;
+  CHECK(std::abs(static_cast<double>(clock[0]) - loopStart) <= 1.);
+  CHECK(reset[0] == clock[0]);
+  CHECK(std::abs(static_cast<double>(clock[1] - clock[0]) - kSamplesPerBeat / 4.) <= 1.);
+}
+
+TEST_CASE("A negative calibration latency moves the pulses later", "[Engine]")
+{
+  SyncedEngine s;
+  s.engine.setCalibrationLatency(std::chrono::microseconds(-5000));
+  s.setPlaying(true, 0.);
+  const auto r = render(s.engine, s.t0, 0, 2. * kQuantum);
+  const auto clock = pulseStarts(r.clock);
+  const auto reset = pulseStarts(r.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  CHECK(std::abs(static_cast<double>(clock[0]) - 5000e-6 * kSampleRate) <= 1.);
+  CHECK(reset[0] == clock[0]);
+}
+
+TEST_CASE("With a calibration latency, the run button's start alone opens at once", "[Engine]")
+{
+  PlayingEngine p(1.);
+  p.engine.setCalibrationLatency(std::chrono::microseconds(23200));
+  const auto r = render(p.engine, p.t0, 0, 2. * kQuantum);
+  const auto clock = pulseStarts(r.clock);
+  const auto reset = pulseStarts(r.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  CHECK(clock[0] == 0);
+  CHECK(reset[0] == 0);
+}
+
+TEST_CASE("With sync and a calibration latency, the run button's start opens on its beat 0",
+  "[Engine]")
+{
+  SyncedEngine s;
+  const std::chrono::microseconds outputLatency{70000};
+  const std::chrono::microseconds latency{23200};
+  s.engine.setOutputLatency(outputLatency);
+  s.engine.setCalibrationLatency(latency);
+  const auto r = render(s.engine, s.t0, 0, 2.5); // stopped
+  const auto renderedUs = llround(1e6 * static_cast<double>(r.clock.size()) / kSampleRate);
+  const auto nextOutput = s.t0 + std::chrono::microseconds(renderedUs);
+  const auto start = s.engine.syncStartTime(nextOutput - outputLatency);
+  auto state = s.link.captureAppSessionState();
+  state.setIsPlayingAndRequestBeatAtTime(true, start, 0., kQuantum);
+  s.link.commitAppSessionState(state);
+  const auto after = render(s.engine, s.t0, r.clock.size(), 2. * kQuantum);
+  const auto clock = pulseStarts(after.clock);
+  const auto reset = pulseStarts(after.reset);
+  REQUIRE(!clock.empty());
+  REQUIRE(!reset.empty());
+  // Each sample renders its output time plus the latency.
+  const double startSample =
+    static_cast<double>((start - latency - nextOutput).count()) * kSampleRate / 1e6;
+  CHECK(startSample >= 1.);
+  CHECK(std::abs(static_cast<double>(clock[0]) - startSample) <= 1.);
+  CHECK(reset[0] == clock[0]);
+}
+
+TEST_CASE("A calibration latency changed while playing loses no pulse and adds none",
+  "[Engine]")
+{
+  for (const long long stepUs : {100LL, -100LL})
+  {
+    INFO("step " << stepUs << " us");
+    PlayingEngine p(1.);
+    auto r = render(p.engine, p.t0, 0, 4.);
+    p.engine.setCalibrationLatency(std::chrono::microseconds(stepUs));
+    const auto after = render(p.engine, p.t0, r.clock.size(), 4.);
+    r.clock.insert(r.clock.end(), after.clock.begin(), after.clock.end());
+    const auto clock = pulseStarts(r.clock);
+    REQUIRE(clock.size() >= 32);
+    for (std::size_t k = 1; k < 32; ++k)
+    {
+      INFO("pulse " << k);
+      const double period = static_cast<double>(clock[k] - clock[k - 1]);
+      CHECK(std::abs(period - kSamplesPerBeat / 4.) <= 2.5);
+    }
+  }
 }

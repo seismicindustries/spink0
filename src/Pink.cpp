@@ -116,6 +116,7 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_)
   m_link.setStartStopCallback(std::bind(&Pink::startStopChanged, this, _1));
   m_link.enableStartStopSync(m_settings.startStopSync);
   m_audio.engine().setStartStopSync(m_settings.startStopSync);
+  m_audio.engine().setCalibrationLatency(m_settings.latency);
 
   m_link.enable(true);
 
@@ -246,7 +247,7 @@ void Pink::setStartStopSync(bool enabled_)
       return;
     }
     m_settings.startStopSync = enabled_;
-    m_settingsChanged = true;
+    m_saveDelay.changed(SaveDelay::Clock::now());
     m_audio.engine().stopPlaying(); // the module's own play state
     m_playState.save(false);
     m_link.enableStartStopSync(enabled_);
@@ -258,19 +259,48 @@ void Pink::setStartStopSync(bool enabled_)
 
 // -------------------------------------------------------------------------------------------------
 
-bool Pink::saveChangedSettings()
+std::chrono::microseconds Pink::latency()
+{
+  std::lock_guard<std::mutex> lock(m_mtxRunning);
+  return m_settings.latency;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Pink::setLatency(std::chrono::microseconds latency_)
+{
+  std::lock_guard<std::mutex> lock(m_mtxRunning);
+  const auto latency = SettingsFile::limitLatency(latency_);
+  if (latency == m_settings.latency)
+  {
+    return;
+  }
+  m_settings.latency = latency;
+  m_saveDelay.changed(SaveDelay::Clock::now());
+  m_audio.engine().setCalibrationLatency(latency);
+}
+
+// -------------------------------------------------------------------------------------------------
+
+std::optional<SettingsFile::Settings> Pink::saveChangedSettings(const bool atExit_)
 {
   SettingsFile::Settings settings;
   {
     std::lock_guard<std::mutex> lock(m_mtxRunning);
-    if (!m_settingsChanged)
+    const bool due =
+      atExit_ ? m_saveDelay.pending() : m_saveDelay.due(SaveDelay::Clock::now());
+    if (!due)
     {
-      return false;
+      return std::nullopt;
     }
-    m_settingsChanged = false;
+    m_saveDelay.saved();
     settings = m_settings;
   }
-  return m_settingsFile.save(settings);
+  if (!m_settingsFile.save(settings))
+  {
+    return std::nullopt;
+  }
+  return settings;
 }
 
 // -------------------------------------------------------------------------------------------------

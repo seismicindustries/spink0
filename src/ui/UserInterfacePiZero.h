@@ -18,6 +18,7 @@
 #include "GpioLines.h"
 #include "QuadratureDecoder.h"
 #include "SoftShutdown.h"
+#include "TurnSpeed.h"
 #include "UserInterface.h"
 
 // -------------------------------------------------------------------------------------------------
@@ -44,6 +45,7 @@ public:
   {
     tempo,
     length,
+    latency,
     ppqn,
     transport,
     peers,
@@ -107,11 +109,14 @@ private:
   Debouncer m_runButton;
   Debouncer m_encoderButton;
   QuadratureDecoder m_encoder;
+  TurnSpeed m_turnSpeed;
+  TurnSpeed::Speed m_lastTurnSpeed{TurnSpeed::Speed::discrete}; ///< the detent being handled
   SoftShutdown m_softShutdown;
   /// @}
 
   bool m_pwmOn{false}; ///< GPIO18/13 carry the PWM; display thread only
-  bool m_blinkOn{false}; ///< the ppqn LED's blink on the transport page; display thread only
+  /// The blink of the LED on the latency or transport page; display thread only.
+  bool m_blinkOn{false};
   std::chrono::microseconds m_blinkAt{0};
   DropoutCounter m_displayPasses;
 

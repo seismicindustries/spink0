@@ -8,6 +8,7 @@ shaduzlabs.com #####*/
 
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -269,6 +270,20 @@ void logDisplayPasses(ScopedLog& log_, const DropoutCounter::Report& report_)
   log_.info(message.c_str());
 }
 
+/// Saves the settings when their save is due, or with @p atExit_ whatever change is pending;
+/// logs the values saved.
+void saveSettings(ScopedLog& log_, Pink& pink_, const bool atExit_)
+{
+  if (const auto saved = pink_.saveChangedSettings(atExit_))
+  {
+    char message[64];
+    std::snprintf(message, sizeof(message), "settings saved: %s, latency %.1f ms",
+      saved->startStopSync ? "Sync" : "FrEE",
+      static_cast<double>(saved->latency.count()) / 1000.);
+    log_.info(message);
+  }
+}
+
 /// Logs one second of the first minute after a stream start: the dropouts, the steps of the
 /// clock's timing (see TimingDiagnostics), how the output time settles (see
 /// StartDiagnostics), and Link's peers.
@@ -453,10 +468,7 @@ int main(int argc_, char* argv_[])
                                                               + ")");
         log.info(message.c_str());
       }
-      if (pink->saveChangedSettings())
-      {
-        log.info(pink->startStopSync() ? "settings saved: Sync" : "settings saved: FrEE");
-      }
+      saveSettings(log, *pink, false);
       const bool playing = pink->isPlaying();
       if (playing != wasPlaying)
       {
@@ -489,6 +501,10 @@ int main(int argc_, char* argv_[])
         nextReport = now + std::chrono::minutes(1);
         logStart(log, pink->sinceAudioStart(), pink->takeAudioDropouts(),
           pink->takeTimingReport(), pink->takeStartDiagnostics(), pink->numPeers());
+        // The display count starts with the minute report, which covers one minute.
+#ifdef UI_USE_RASPBERRY_PI_ZERO
+        zero.takeDisplayPasses();
+#endif
       }
       else if (now >= nextReport)
       {
@@ -501,6 +517,7 @@ int main(int argc_, char* argv_[])
       }
     }
 
+    saveSettings(log, *pink, true); // a change of the last 2 s, before the switch-off
 #ifdef UI_USE_RASPBERRY_PI_ZERO
     zero.switchOff();
 #endif

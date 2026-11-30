@@ -49,14 +49,25 @@ Hardware remove that second.
   reopened), both outputs stay idle for 30 s while Link joins the session and the audio
   output settles. A push of run in that time, and a restart that keeps the play state, start
   the outputs at the first loop start after it, with the reset and the clock together.
-- **Encoder:** turning changes the value on the current page: the tempo in steps of 0.25 BPM
-  (for the whole Link session), the loop length in steps of 0.25 beats, the clock rate
-  through its list.
-- **Encoder button:** a push moves to the next page: tempo, length, clock rate (LED `ppqn`),
-  transport (the `ppqn` LED blinks), number of peers (`nP`).
+- **Encoder:** turning changes the value on the current page. The tempo (for the whole Link
+  session) and the latency step by turning speed: 0.1 BPM or 0.1 ms per detent turned one by
+  one, 1 for a steady turn, 5 for a fast one. The loop length steps by 0.25 beats, the clock
+  rate through its list.
+- **Encoder button:** a push moves to the next page: tempo, length, latency (the length LED
+  blinks), clock rate (LED `ppqn`), transport (the `ppqn` LED blinks), number of peers (`nP`).
+- **Latency page:** the latency of the module's outputs in ms, from -99.9 to 99.9; a larger
+  value sends the pulses earlier. A new module starts at 17.0 ms, the delay of the Pi's audio
+  path to the jacks, measured with Live 12.4 and an Audient iD44: with it, the pulses line up
+  with Live's own audio in Live's recording of them. Record with the track's monitoring and
+  Keep Latency off: with monitoring on, Live places the recording about one round trip of the
+  interface later. Other interfaces can need a few ms more or less (a Roland VT-4: 23.1 ms):
+  record the reset beside a click from Live, read the gap in ms, and turn the latency page by
+  it. The setting is kept across power cycles.
 - **Transport page:** turning the encoder switches between `FrEE`, where the module starts
   and stops on its own run button, and `Sync`, Link's start/stop sync. The setting is kept
   across power cycles; a new module starts in `FrEE`. Switched to `FrEE`, the module stops.
+- **Settings:** the latency and the transport setting are saved 2 s after the last turn of
+  the encoder, and at the switch-off with `OFF`.
 - **Switching off:** on the peers page, turn the encoder until the display shows `OFF`, then
   push run: the display shows `---` while the Pi shuts down, and goes dark. Switch the case off
   a few seconds after that. `OFF` goes back to the peer count after 5 s, at the next turn, or
