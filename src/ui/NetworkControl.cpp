@@ -53,15 +53,29 @@ NetworkControl::~NetworkControl()
 
 // -------------------------------------------------------------------------------------------------
 
-bool NetworkControl::toggle()
+bool NetworkControl::startAccessPoint()
+{
+  return request("ap");
+}
+
+// -------------------------------------------------------------------------------------------------
+
+bool NetworkControl::joinNetwork()
+{
+  return request("client");
+}
+
+// -------------------------------------------------------------------------------------------------
+
+bool NetworkControl::request(const char* command_)
 {
   {
     std::lock_guard<std::mutex> lock(m_mtx);
-    if (m_busy || m_requested)
+    if (m_busy || m_requested != nullptr)
     {
       return false;
     }
-    m_requested = true;
+    m_requested = command_;
   }
   m_cv.notify_all();
   return true;
@@ -74,16 +88,17 @@ void NetworkControl::worker()
   std::unique_lock<std::mutex> lock(m_mtx);
   while (true)
   {
-    m_cv.wait(lock, [this] { return m_requested || !m_running; });
+    m_cv.wait(lock, [this] { return m_requested != nullptr || !m_running; });
     if (!m_running)
     {
       return;
     }
-    m_requested = false;
+    const std::string command = m_requested;
+    m_requested = nullptr;
     m_busy = true;
     lock.unlock();
 
-    const auto mode = runHelper({"toggle"});
+    const auto mode = runHelper({command});
     if (m_onResult)
     {
       m_onResult(mode.empty() ? "ERR" : mode);

@@ -21,9 +21,9 @@ And the necessary changes & hardware files for the spink-0 adaption.
 - **`pinkd`** joins the Link session and renders the clock (right channel) and reset (left channel)
   as audio on the Pi's PWM pins (GPIO13 / GPIO18), buffered by the op-amp stage. It also sends
   MIDI clock on GPIO14 and runs the front panel. It writes its state to `/run/spink/status.json`.
-- **`spink-netd`** keeps the module reachable: NetworkManager joins saved WLAN networks by itself;
-  if none is connected for about a minute (or on request), the module opens its own access point
-  `spink-XXXX` with a setup page.
+- **`spink-netd`** keeps the module reachable: NetworkManager joins saved WLAN networks by itself
+  and keeps retrying them; when no saved network is in range (or on request), the module opens its
+  own access point `spink-XXXX` with a setup page.
 - Both run as systemd services and are restarted automatically.
 
 ## Front panel
@@ -32,8 +32,9 @@ And the necessary changes & hardware files for the spink-0 adaption.
 |---|---|
 | encoder | change the value shown: tempo (0.25 BPM steps), loop length, clock multiplier |
 | encoder button, short press | next page: tempo → length → clock multiplier → Link peers (`2P`) |
-| encoder button, **held 3 s** | switch WLAN mode: shows `----`, then `AP` (access point) or `NET` (joined a network) |
+| encoder button, **held 3 s** | start the access point: shows `----`, then `AP` |
 | run button | start / stop the clock (on press) |
+| run button, **held 3 s** | join the strongest saved network in range: shows `----`, then `NET` (joined) or `----` (none yet, NetworkManager keeps trying). The press also starts/stops the clock. |
 
 ## Installation
 
@@ -65,14 +66,17 @@ Optional: `SPINK_AP_PSK=yourpassword ./install.sh` sets the access point passwor
 `install.sh`:
 
 1. installs the build tools and `libgpiod-dev`, `portaudio19-dev`, `libasound2-dev`,
-   `network-manager`,
+   `network-manager`, and updates `firmware-brcm80211` (WLAN chip firmware, see below),
 2. fetches the Link submodule, builds `pinkd` and installs it to `/usr/local/bin/pinkd`,
 3. installs `spink-net` to `/usr/local/bin` and the setup page to `/usr/local/share/spink/www`,
-4. configures NetworkManager: WLAN power saving off, the access point connection `spink-ap`
-   (`spink-` + the end of the MAC address, WPA2), and a DNS rule for the captive portal,
+4. configures NetworkManager: WLAN power saving off, unlimited reconnect attempts, the access
+   point connection `spink-ap` (`spink-` + the end of the MAC address, WPA2), and a DNS rule for
+   the captive portal,
 5. adds to `/boot/firmware/config.txt`: `dtparam=audio=on`, `force_turbo=1`, `enable_uart=1`,
-   `dtoverlay=disable-bt`, `dtoverlay=midi-uart0`; removes the serial console from
-   `cmdline.txt` (backup: `cmdline.txt.bak`). Bluetooth is not available afterwards,
+   `dtoverlay=disable-bt`, `dtoverlay=midi-uart0`; in `cmdline.txt` (backup: `cmdline.txt.bak`)
+   removes the serial console and adds `snd_bcm2835.enable_headphones=1` (the firmware turns the
+   PWM audio output off on the Pi Zero, which has no headphone jack). Bluetooth is not available
+   afterwards,
 6. installs and enables `pinkd.service` and `spink-netd.service`.
 
 To update: `git pull && git submodule update --init --recursive && ./install.sh && sudo reboot`.
@@ -105,14 +109,44 @@ journalctl -u spink-netd -f   # WLAN mode changes, saved networks
 
 ### Setup page and WLAN
 
+- Hold the encoder button for 3 s to start the access point, and the run button for 3 s to leave
+  it and join the strongest saved network in range.
 - In access point mode, join `spink-XXXX` (password `spinkspink` unless changed). Most phones open
   the setup page by themselves; otherwise go to `http://10.42.0.1/`.
 - The page shows tempo, Link peers and clock state, and manages the saved WLAN networks.
 - **Changes are only possible in access point mode.** On a venue network the page is read only,
   so nobody else on that network can reconfigure the module.
-- "Join saved network" leaves access point mode; the module then joins the best saved network in
-  range. Without one, it opens the access point again after about a minute.
+- "Join saved network" (or the run button held 3 s) leaves access point mode; the module then
+  joins the strongest saved network in range. Without one in range, it opens the access point
+  again after about a minute.
+- Networks are saved with WPA2 (or open), never WPA3.
 - On the command line: `spink-net status|ap|client|toggle`.
+
+### WLAN on the Pi Zero W
+
+Findings on a test unit (Raspberry Pi OS Trixie, kernel 6.18, December 2026):
+
+- **Firmware:** with the WLAN chip firmware of `firmware-brcm80211` up to `+rpt2` (Cypress
+  7.45.98, 2021) every access point start fails (`vndr ie set error : -52`, "802.1X supplicant
+  took too long"). From `+rpt3` the Pi Zero W gets the newer firmware 7.45.96.s1 and the access
+  point comes up in about 10 s. `install.sh` updates the package; `journalctl -k | grep Firmware`
+  shows the version in use.
+- **Router settings matter.** With the newer firmware the module never joined a router in
+  WPA2/WPA3 mixed mode (over 100 rejects in 20 minutes). With the router set to
+  - **WPA2 only** (no WPA3, no WPA2/WPA3 transition mode),
+  - **Fast roaming (802.11r / FT) off**,
+  - **2.4 GHz mode 802.11n** (not ax) with 20 MHz channel width,
+
+  it joins after a boot within a minute or two, and every switch from the access point back to
+  the network took about 10 s (3 of 3; before the router change 1 of 3).
+- **Rejects:** the chip still sometimes gives up on a connect itself
+  (`journalctl -u wpa_supplicant`: `CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00
+  status_code=16`), most often on quick reconnects. Kernel (6.12 or 6.18), NetworkManager or not,
+  and driver options (`brcmfmac feature_disable`) make no difference. After a few rejects
+  NetworkManager treats the password as wrong ("no-secrets") and never tries that network again
+  by itself, so `spink-netd` starts a connect to the strongest saved network in range every
+  minute, and does not start its access point while one is in range.
+- The log line `FT: Invalid key management type` is harmless.
 
 ### Audio device
 
@@ -139,13 +173,13 @@ J2/J3 select TRS type A or B for the 3.5 mm jack.
 `pinkd` opens `/dev/serial0` at "38400" baud, which `dtoverlay=midi-uart0` turns into 31250.
 Without that setup (or on a desktop build) MIDI out is disabled and a warning is logged.
 
-## Not yet tested on hardware
+## Tested on hardware
 
-This version (Raspberry Pi OS, Link 4, libgpiod, NetworkManager) has been compile-checked and its
-network part tested against a simulated NetworkManager, but not yet run on a spink0. Points to
-watch on the first run:
+Run on a spink0 with a Pi Zero W (Raspberry Pi OS Trixie, December 2026):
 
-- the display digit on **GPIO15** (UART RX): with the UART enabled, libgpiod must be able to take
-  that pin over as an output; if not, `pinkd` logs "front panel unavailable" and runs headless,
-- the PWM pin setup in `pinkd.service` (`pinctrl set 18 a5`, `pinctrl set 13 a0`),
-- the audio device and sample rate in `journalctl -u pinkd` ("audio: …").
+- the display digit on **GPIO15** (UART RX) works next to MIDI out on GPIO14,
+- PWM audio: `audio: bcm2835 Headphones (hw:0,0) @ 11025 Hz` in `journalctl -u pinkd` (the ALSA
+  "Evaluate error" lines before it come from PortAudio probing devices and are harmless),
+- MIDI clock out on `/dev/serial0`,
+- WLAN: access point, joining saved networks and switching between them, see
+  [WLAN on the Pi Zero W](#wlan-on-the-pi-zero-w).
