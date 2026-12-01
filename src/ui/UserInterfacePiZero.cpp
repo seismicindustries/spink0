@@ -8,6 +8,8 @@
 #include "ui/UserInterfacePiZero.h"
 
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
 #include <sstream>
 
 // -------------------------------------------------------------------------------------------------
@@ -42,7 +44,18 @@ const auto kDisplayRefreshPeriod = std::chrono::microseconds(500); // per digit
 const auto kInputPollTimeout = std::chrono::milliseconds(50);
 const auto kLongPressDuration = std::chrono::seconds(3);
 const auto kMessageDuration = std::chrono::seconds(3);
-const auto kSwitchingTimeout = std::chrono::seconds(60);
+const auto kSwitchingTimeout = std::chrono::seconds(150); // spink-net tries several networks
+const auto kWlanModePollPeriod = std::chrono::seconds(1);
+const char* kDefaultWlanModeFile = "/run/spink/mode"; // written by spink-net
+
+//! True while the module's access point is up (spink-net writes "AP" to the mode file).
+bool accessPointUp()
+{
+  const char* path = std::getenv("SPINK_MODE_FILE");
+  std::ifstream file(path != nullptr ? path : kDefaultWlanModeFile);
+  std::string mode;
+  return (file >> mode) && mode == "AP";
+}
 
 const uint8_t kDisplayFontData[] = {
 #include "Font7Seg.h"
@@ -293,10 +306,13 @@ void UserInterfacePiZero::displayLoop()
         m_message.clear();
         m_updateUI = true; // back to the current page
       }
-      const auto& text = m_message.empty() ? m_displayString : m_message;
+      // While the access point is up the display keeps showing "AP" (setting up takes a while).
+      static const std::string kAccessPoint{"AP"};
+      const auto& text =
+        !m_message.empty() ? m_message : (m_accessPointUp ? kAccessPoint : m_displayString);
       const std::string padded = std::string(4 - std::min<std::size_t>(4, text.size()), ' ') + text;
       digitChar = padded[currentDigit];
-      showDot = m_message.empty() && m_displayShowDot && currentDigit == 2;
+      showDot = m_message.empty() && !m_accessPointUp && m_displayShowDot && currentDigit == 2;
     }
 
     writeDigit(currentDigit, digitChar, showDot);
@@ -403,7 +419,14 @@ void UserInterfacePiZero::inputLoop()
       {
         if (pressed)
         {
+          m_runButtonDown = true;
+          m_runButtonLongFired = false;
+          m_runButtonDownSince = Clock::now();
           runButtonPressed(); // on press: starting the clock should not wait for the release
+        }
+        else
+        {
+          m_runButtonDown = false;
         }
       }
       else if (event.offset == kPinBtnEncoder)
@@ -425,13 +448,28 @@ void UserInterfacePiZero::inputLoop()
       }
     }
 
+    const auto now = Clock::now();
+    if (now - m_wlanModeCheckedAt >= kWlanModePollPeriod)
+    {
+      m_wlanModeCheckedAt = now;
+      m_accessPointUp = accessPointUp();
+    }
     if (m_encoderButtonDown && !m_encoderButtonLongFired
-        && Clock::now() - m_encoderButtonDownSince >= kLongPressDuration)
+        && now - m_encoderButtonDownSince >= kLongPressDuration)
     {
       m_encoderButtonLongFired = true;
-      if (m_network.toggle())
+      if (m_network.startAccessPoint())
       {
-        showMessage("----", kSwitchingTimeout); // replaced by the result ("AP" / "NET")
+        showMessage("----", kSwitchingTimeout); // replaced by the result ("AP" / "ERR")
+      }
+    }
+    if (m_runButtonDown && !m_runButtonLongFired
+        && now - m_runButtonDownSince >= kLongPressDuration)
+    {
+      m_runButtonLongFired = true;
+      if (m_network.joinNetwork())
+      {
+        showMessage("----", kSwitchingTimeout); // replaced by the result ("NET" / "----" / "ERR")
       }
     }
   }

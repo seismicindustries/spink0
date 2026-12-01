@@ -39,7 +39,9 @@ step "Install packages"
 sudo apt-get update
 sudo apt-get install -y git cmake build-essential pkg-config \
   libgpiod-dev portaudio19-dev libasound2-dev alsa-utils \
-  network-manager python3 # pinctrl and raspi-config come with Raspberry Pi OS
+  network-manager python3 firmware-brcm80211 # pinctrl and raspi-config come with Raspberry Pi OS
+# firmware-brcm80211 1:20260519-1~bpo13+1+rpt3 or newer: WLAN chip firmware for the Pi Zero W
+# with which its access point works (with the older firmware every access point start fails).
 
 step "Fetch submodules (Ableton Link)"
 git submodule sync --recursive
@@ -61,6 +63,8 @@ sudo install -m 644 support/network/www/index.html /usr/local/share/spink/www/in
 
 step "Configure NetworkManager"
 sudo install -m 644 support/network/NetworkManager/conf.d/spink.conf /etc/NetworkManager/conf.d/spink.conf
+# driver options of an earlier version: they made no difference, back to the Raspberry Pi OS defaults
+sudo rm -f /etc/modprobe.d/spink-brcmfmac.conf
 sudo install -d /etc/NetworkManager/dnsmasq-shared.d
 sudo install -m 644 support/network/NetworkManager/dnsmasq-shared.d/spink-captive.conf \
   /etc/NetworkManager/dnsmasq-shared.d/spink-captive.conf
@@ -109,8 +113,16 @@ dtoverlay=disable-bt
 dtoverlay=midi-uart0
 EOF
 fi
-# no serial console on the MIDI UART (backup: cmdline.txt.bak)
-sudo sed -i.bak -E 's/ ?console=(serial0|ttyAMA0|ttyS0),[0-9]+//g' $BOOT/cmdline.txt
+# cmdline.txt (backup: cmdline.txt.bak):
+# - no serial console on the MIDI UART
+# - PWM audio on: the firmware turns it off on boards without a headphone jack (Pi Zero), so
+#   there would be no audio device for the clock/reset outputs
+sudo sed -i.bak -E \
+  -e 's/ ?console=(serial0|ttyAMA0|ttyS0),[0-9]+//g' \
+  -e 's/ ?snd_bcm2835\.enable_headphones=[01]//g' \
+  -e 's/^ +//' \
+  -e 's/$/ snd_bcm2835.enable_headphones=1/' \
+  $BOOT/cmdline.txt
 sudo systemctl disable hciuart.service 2>/dev/null || true
 sudo systemctl disable serial-getty@ttyAMA0.service serial-getty@serial0.service 2>/dev/null || true
 

@@ -2,10 +2,16 @@
 """spink0 network control: WLAN mode switching (NetworkManager) and the setup page.
 
   spink-net status          print the WLAN mode: AP, NET (connected as client) or ----
-  spink-net ap | client     switch mode, then print the new mode
-  spink-net toggle          AP -> client, anything else -> AP (encoder button, held 3 s)
-  spink-net daemon          setup page + JSON API on port 80, falls back to AP mode when no
-                            known network is connected (run by spink-netd.service)
+  spink-net ap              start the module's access point (encoder button, held 3 s)
+  spink-net client          join the strongest saved network in range (run button, held 3 s)
+  spink-net toggle          AP -> client, anything else -> AP
+  spink-net daemon          setup page + JSON API on port 80; starts the access point when no
+                            saved network is in range (run by spink-netd.service)
+
+Saved networks use WPA2 (or no encryption), never WPA3: the Pi Zero W's WLAN chip handles WPA3
+badly. NetworkManager gives up on a network after a few rejected connects and then waits for new
+secrets, so while a saved network is in range the daemon starts a connect to the strongest one
+every minute. The access point is only started when no saved network is in range.
 
 All NetworkManager calls go through nmcli with an argument list, never through a shell.
 Changes (networks, mode) are only accepted while the module is in access point mode, so nobody on
@@ -14,6 +20,7 @@ a venue network can reconfigure it. Standard library only.
 
 import argparse
 import fcntl
+import functools
 import json
 import os
 import subprocess
@@ -31,9 +38,13 @@ HTTP_PORT = int(os.environ.get("SPINK_HTTP_PORT", "80"))
 WWW_DIR = Path(os.environ.get("SPINK_WWW_DIR", "/usr/local/share/spink/www"))
 STATUS_FILE = Path(os.environ.get("PINK_STATUS_FILE", "/run/spink/status.json"))
 LOCK_FILE = Path(os.environ.get("SPINK_LOCK_FILE", "/run/spink/net.lock"))
+MODE_FILE = Path(os.environ.get("SPINK_MODE_FILE", "/run/spink/mode"))  # read by pinkd
 
-BOOT_GRACE_S = 60      # after start, give NetworkManager this long to join a known network
-FALLBACK_AFTER_S = 60  # not connected for this long -> start the access point
+BOOT_GRACE_S = 60      # after start, give NetworkManager this long to join a saved network
+FALLBACK_AFTER_S = 45  # not connected and no saved network in range for this long -> access point
+CHECK_INTERVAL_S = 15
+AP_RETRY_S = 300       # after a failed access point start, wait this long before trying again
+JOIN_RETRY_S = 60      # saved network in range but not connected: start a connect this often
 CONNECT_TIMEOUT_S = 30
 MAX_BODY = 4096
 
@@ -78,12 +89,23 @@ def split_terse(line):
 
 
 def active_connection():
-    """Name of the connection active on the WLAN interface, or None."""
-    for line in nmcli("-t", "-f", "NAME,DEVICE", "connection", "show", "--active").splitlines():
+    """Name of the connection up on the WLAN interface, or None. A connection that is still
+    activating does not count: on the Pi Zero W that often ends in a failure."""
+    for line in nmcli("-t", "-f", "NAME,DEVICE,STATE", "connection", "show",
+                      "--active").splitlines():
         fields = split_terse(line)
-        if len(fields) >= 2 and fields[1] == IFACE:
+        if len(fields) >= 3 and fields[1] == IFACE and fields[2] == "activated":
             return fields[0]
     return None
+
+
+def device_busy():
+    """True while NetworkManager is connecting or disconnecting the WLAN interface."""
+    for line in nmcli("-t", "-f", "DEVICE,STATE", "device").splitlines():
+        fields = split_terse(line)
+        if len(fields) >= 2 and fields[0] == IFACE:
+            return fields[1] not in ("connected", "disconnected", "unavailable")
+    return False
 
 
 def current_mode():
@@ -131,10 +153,17 @@ def saved_networks():
     return sorted(networks, key=str.lower)
 
 
-def scan_networks():
-    """Visible networks, strongest first. In AP mode this is usually the cached list."""
+def saved_ssids():
+    """{connection name: SSID} of the saved WLAN client connections."""
+    return {name: connection_ssid(name) for name in saved_networks()}
+
+
+def scan_networks(rescan="auto"):
+    """Visible networks, strongest first. rescan: "yes", "no" (NetworkManager's cached list, does
+    not disturb a connection attempt) or "auto". In AP mode this is usually the cached list."""
     seen = {}
-    out = nmcli("-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", IFACE)
+    out = nmcli("-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", IFACE,
+                "--rescan", rescan)
     for line in out.splitlines():
         fields = split_terse(line)
         if len(fields) < 3 or not fields[0]:
@@ -145,13 +174,24 @@ def scan_networks():
     return sorted(seen.values(), key=lambda n: -n["signal"])
 
 
+def saved_in_range(rescan="no"):
+    """Saved connections whose network is visible, strongest first: [(name, signal)]."""
+    signal = {n["ssid"]: n["signal"] for n in scan_networks(rescan)}
+    found = [(name, signal[ssid]) for name, ssid in saved_ssids().items() if ssid in signal]
+    return sorted(found, key=lambda f: -f[1])
+
+
 def add_network(ssid, password):
     if ssid in saved_networks():
         nmcli("connection", "delete", ssid)  # replace: simplest way to change the password
     args = ["connection", "add", "type", "wifi", "ifname", IFACE, "con-name", ssid,
-            "ssid", ssid, "connection.autoconnect", "yes"]
+            "ssid", ssid, "connection.autoconnect", "yes",
+            "connection.autoconnect-retries", "0"]  # never give up on it
     if password:
+        # WPA2 (RSN, AES) only: no WPA3/SAE, no WPA1/TKIP
         args += ["802-11-wireless-security.key-mgmt", "wpa-psk",
+                 "802-11-wireless-security.proto", "rsn",
+                 "802-11-wireless-security.pairwise", "ccmp",
                  "802-11-wireless-security.psk", password]
     nmcli(*args)
 
@@ -176,31 +216,84 @@ class SwitchLock:
         self.f.close()
 
 
+def publish_mode(mode):
+    """Write the mode for pinkd, which shows "AP" on the display while the access point is up."""
+    try:
+        MODE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = MODE_FILE.with_suffix(".tmp")
+        tmp.write_text(mode + "\n")
+        tmp.replace(MODE_FILE)
+    except OSError:
+        pass
+    return mode
+
+
+def publishes_mode(switch):
+    @functools.wraps(switch)
+    def wrapper(*args, **kwargs):
+        try:
+            return publish_mode(switch(*args, **kwargs))
+        except NmcliError:
+            publish_mode(current_mode())
+            raise
+    return wrapper
+
+
+@publishes_mode
 def switch_to_ap():
     with SwitchLock():
+        if current_mode() == MODE_AP:
+            return MODE_AP  # already up: restarting it would drop a phone that is joining
         nmcli("connection", "up", AP_CONNECTION)
     return current_mode()
 
 
+@publishes_mode
 def switch_to_client():
+    """Leave AP mode and join the strongest saved network in range. Each network gets a few
+    attempts (the Pi Zero W often needs more than one); if none connects, NetworkManager keeps
+    trying by itself."""
     with SwitchLock():
         try:
             nmcli("connection", "down", AP_CONNECTION, timeout=15)
         except NmcliError:
             pass  # was not active
-        try:
-            nmcli("device", "wifi", "rescan", "ifname", IFACE, timeout=15)
-        except NmcliError:
-            pass  # scanning right after the AP went down may be refused, connect anyway
-        try:
-            # joins the best available saved network (autoconnect profiles)
-            nmcli("device", "connect", IFACE, timeout=CONNECT_TIMEOUT_S + 5)
-        except NmcliError:
-            pass
-        deadline = time.monotonic() + CONNECT_TIMEOUT_S
-        while time.monotonic() < deadline and current_mode() == MODE_NONE:
-            time.sleep(1)
+        time.sleep(2)
+        candidates = []
+        for _ in range(3):  # scanning right after the AP went down may be refused
+            try:
+                candidates = saved_in_range(rescan="yes")
+                break
+            except NmcliError:
+                time.sleep(3)
+        log("networks in range: " + (", ".join(f"{n} ({s}%)" for n, s in candidates) or "none"))
+        for name, _signal in candidates:
+            for attempt in range(3):  # 3 x 30 s fits the 150 s pinkd waits
+                if current_mode() == MODE_CLIENT:  # NetworkManager may have been quicker
+                    return MODE_CLIENT
+                try:
+                    nmcli("--wait", str(CONNECT_TIMEOUT_S), "connection", "up", name,
+                          timeout=CONNECT_TIMEOUT_S + 10)
+                    log(f"joined {name}")
+                    return current_mode()
+                except NmcliError as e:
+                    log(f"joining {name} failed (attempt {attempt + 1}): {e}")
     return current_mode()
+
+
+def join_strongest(in_range):
+    """One connect attempt to the strongest saved network in range (daemon retry)."""
+    name = in_range[0][0]
+    with SwitchLock():
+        if current_mode() != MODE_NONE:
+            return
+        log(f"not connected, {name} in range: connecting")
+        try:
+            nmcli("--wait", str(CONNECT_TIMEOUT_S), "connection", "up", name,
+                  timeout=CONNECT_TIMEOUT_S + 10)
+            log(f"joined {name}")
+        except NmcliError as e:
+            log(f"joining {name} failed: {e}")
 
 
 def toggle():
@@ -211,28 +304,49 @@ def toggle():
 
 
 def log(message):
-    print(message, flush=True)  # stdout goes to the journal (journalctl -u spink-netd)
+    # stderr: stdout of the CLI is the mode that pinkd shows. Both end up in the journal.
+    print(message, file=sys.stderr, flush=True)
 
 
 def fallback_loop():
-    """Start the access point if no network is connected for a while, so the module never ends up
-    unreachable. Once the AP is up it stays until the user switches (button or setup page)."""
+    """Start the access point when no saved network is in range, so the module never ends up
+    unreachable. While a saved network is in range there is no AP (it would interrupt the
+    connects); instead a connect to the strongest one is started every JOIN_RETRY_S. Once the AP
+    is up it stays until the user switches (run button or setup page)."""
     time.sleep(BOOT_GRACE_S)
-    unconnected_since = None
+    nothing_since = None
+    ap_failed_at = None
+    last_join = time.monotonic()
     while True:
-        mode = current_mode()
-        if mode == MODE_NONE:
-            unconnected_since = unconnected_since or time.monotonic()
-            if time.monotonic() - unconnected_since >= FALLBACK_AFTER_S:
-                log("no WLAN connection, starting the access point")
-                try:
-                    switch_to_ap()
-                except NmcliError as e:
-                    log(f"cannot start the access point: {e}")
-                unconnected_since = None
-        else:
-            unconnected_since = None
-        time.sleep(10)
+        time.sleep(CHECK_INTERVAL_S)
+        if publish_mode(current_mode()) != MODE_NONE:
+            nothing_since = None
+            continue
+        try:
+            in_range = saved_in_range(rescan="no")
+        except NmcliError:
+            continue
+        if in_range:
+            # NetworkManager gives up after a few rejected attempts ("no-secrets") and then
+            # never tries that network again, so start the connect from here.
+            nothing_since = None
+            if time.monotonic() - last_join >= JOIN_RETRY_S and not device_busy():
+                last_join = time.monotonic()
+                join_strongest(in_range)
+            continue
+        nothing_since = nothing_since or time.monotonic()
+        if time.monotonic() - nothing_since < FALLBACK_AFTER_S:
+            continue
+        if ap_failed_at and time.monotonic() - ap_failed_at < AP_RETRY_S:
+            continue
+        log("no saved network in range, starting the access point")
+        try:
+            switch_to_ap()
+            ap_failed_at = None
+        except NmcliError as e:
+            log(f"cannot start the access point: {e}")
+            ap_failed_at = time.monotonic()
+        nothing_since = None
 
 
 def read_daemon_status():
@@ -401,7 +515,7 @@ def run_daemon():
     threading.Thread(target=fallback_loop, daemon=True).start()
     server = ThreadingHTTPServer(("", HTTP_PORT), Handler)
     server.daemon_threads = True
-    log(f"setup page on port {HTTP_PORT}, WLAN mode {current_mode()}")
+    log(f"setup page on port {HTTP_PORT}, WLAN mode {publish_mode(current_mode())}")
     server.serve_forever()
 
 
