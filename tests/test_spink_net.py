@@ -193,12 +193,24 @@ class KnownTest(Base):
         self.assertFalse(self.net.switch_to_known())
         self.assertIsNone(nm.active)
 
-    def test_known_does_not_wait_for_a_connection_when_the_connect_failed(self):
+    def test_known_waits_for_a_connection_after_a_failed_connect(self):
         waits = []
         self.net.wait_for = lambda *args, **kwargs: waits.append(args) or False
         self.nm(saved=["homenet"], visible=[("cafe", 80, "WPA2")], active="spink-ap")
         self.assertFalse(self.net.switch_to_known())
-        self.assertEqual(waits, [])
+        self.assertEqual(waits, [(self.net.MODE_KNOWN,)])
+
+    def test_a_saved_network_that_connects_during_the_wait_wins_over_an_open_one(self):
+        nm = self.nm(saved=["homenet"], visible=[("cafe", 80, "")], active="spink-ap")
+
+        def late_connect(mode):
+            nm.active = "homenet"  # NetworkManager's own autoconnect, after the failed connect
+            return True
+
+        self.net.wait_for = late_connect
+        self.assertTrue(self.net.switch_to_known())
+        self.assertEqual(nm.active, "homenet")
+        self.assertNotIn("spink-open", nm.profiles)
 
     def test_known_ends_with_the_strongest_open_network_when_no_saved_one_is_in_range(self):
         nm = self.nm(saved=["homenet"], active="spink-ap",

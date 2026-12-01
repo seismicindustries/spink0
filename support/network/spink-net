@@ -260,8 +260,7 @@ def switch_to_known():
         try:
             nmcli("device", "connect", IFACE)  # NetworkManager picks the best saved network
         except NmcliError as e:
-            log(f"no saved network joined: {e}")
-            return join_open_network()  # nothing saved in range: no wait for a connection
+            log(f"no saved network joined: {e}")  # NetworkManager's autoconnect may still join
         return wait_for(MODE_KNOWN) or join_open_network()
 
 
