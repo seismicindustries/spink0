@@ -381,7 +381,7 @@ void UserInterfacePiZero::registerCallbacks()
       }
       case DisplayState::transport:
       {
-        m_pink->setStartStopSync(!m_pink->startStopSync());
+        m_pink->setStartStopSync(clockwise_);
         m_updateUI.store(true);
         break;
       }

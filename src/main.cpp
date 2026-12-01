@@ -36,6 +36,7 @@ shaduzlabs.com #####*/
 
 #include "Audio.h"
 #include "AudioWatchdog.h"
+#include "Persister.h"
 #include "Pink.h"
 #include "RunHelper.h"
 
@@ -262,8 +263,8 @@ void logDropouts(ScopedLog& log_, const DropoutCounter::Report& report_)
 }
 
 /// Writes the saved settings through the read-only root's overlay with spink-persist, so that
-/// they stay after a power cycle; without the helper installed (the Mac) nothing. Main loop:
-/// the helper remounts the real root and syncs.
+/// they stay after a power cycle; without the helper installed (the Mac) nothing. It remounts
+/// the real root and syncs, so it runs on the Persister's thread, not the main loop's.
 void persistSettings(ScopedLog& log_, const std::string& directory_)
 {
   static const char* const kPersist = "/usr/local/bin/spink-persist";
@@ -278,8 +279,8 @@ void persistSettings(ScopedLog& log_, const std::string& directory_)
 }
 
 /// Saves the settings when their save is due, or with @p atExit_ whatever change is pending;
-/// logs the values saved and writes them through the read-only root's overlay.
-void saveSettings(ScopedLog& log_, Pink& pink_, const bool atExit_)
+/// logs the values saved and has @p persister_ write them through the read-only root's overlay.
+void saveSettings(ScopedLog& log_, Pink& pink_, Persister& persister_, const bool atExit_)
 {
   if (const auto saved = pink_.saveChangedSettings(atExit_))
   {
@@ -288,7 +289,7 @@ void saveSettings(ScopedLog& log_, Pink& pink_, const bool atExit_)
       saved->startStopSync ? "Sync" : "FrEE",
       static_cast<double>(saved->latency.count()) / 1000.);
     log_.info(message);
-    persistSettings(log_, pink_.settingsDirectory());
+    persister_.request();
   }
 }
 
@@ -408,6 +409,9 @@ int main(int argc_, char* argv_[])
   try
   {
     std::shared_ptr<Pink> pink(new Pink(120., 4., 1.0));
+    Persister persister([&log, directory = pink->settingsDirectory()] {
+      persistSettings(log, directory);
+    });
 
 #ifdef UI_USE_WEBSOCKET
     UserInterfaceWebSocket webSocket(pink);
@@ -440,13 +444,15 @@ int main(int argc_, char* argv_[])
                                     + std::to_string(pink->sinceAudioStart().count() / 1000)
                                     + " ms after the stream start, "
                                     + std::to_string(pink->numPeers()) + " peers, audio thread "
-                                    + (realtimeError == 0 ? std::string("at SCHED_FIFO")
-                                                          : "at normal priority ("
-                                                              + std::string(strerror(realtimeError))
-                                                              + ")");
+                                    + (realtimeError == 0
+                                          ? std::string("at SCHED_FIFO")
+                                          : realtimeError < 0
+                                              ? std::string("with no callback yet")
+                                              : "at normal priority ("
+                                                  + std::string(strerror(realtimeError)) + ")");
         log.info(message.c_str());
       }
-      saveSettings(log, *pink, false);
+      saveSettings(log, *pink, persister, false);
       const bool playing = pink->isPlaying();
       if (playing != wasPlaying)
       {
@@ -484,7 +490,8 @@ int main(int argc_, char* argv_[])
       }
     }
 
-    saveSettings(log, *pink, true); // a change of the last 2 s, before the switch-off
+    saveSettings(log, *pink, persister, true); // a change of the last 2 s, before the switch-off
+    persister.finish();                        // the write-through must end before _Exit
 #ifdef UI_USE_RASPBERRY_PI_ZERO
     zero.switchOff();
 #endif

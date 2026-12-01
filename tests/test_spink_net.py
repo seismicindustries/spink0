@@ -193,6 +193,13 @@ class KnownTest(Base):
         self.assertFalse(self.net.switch_to_known())
         self.assertIsNone(nm.active)
 
+    def test_known_does_not_wait_for_a_connection_when_the_connect_failed(self):
+        waits = []
+        self.net.wait_for = lambda *args, **kwargs: waits.append(args) or False
+        self.nm(saved=["homenet"], visible=[("cafe", 80, "WPA2")], active="spink-ap")
+        self.assertFalse(self.net.switch_to_known())
+        self.assertEqual(waits, [])
+
     def test_known_ends_with_the_strongest_open_network_when_no_saved_one_is_in_range(self):
         nm = self.nm(saved=["homenet"], active="spink-ap",
                      visible=[("cafe", 80, ""), ("bar", 40, ""), ("home", 90, "WPA2")])
@@ -458,8 +465,15 @@ class StartSwitchTest(Base):
 
     def test_the_switch_runs_in_a_transient_unit_a_second_later(self):
         self.net.start_switch("join")
-        self.assertEqual(self.runs, [["systemd-run", "--collect", "--unit=spink-net-join",
-                                      "--on-active=1", self.net.SELF, "join"]])
+        [args] = self.runs
+        self.assertRegex(args[2], r"^--unit=spink-net-join-\d+$")
+        self.assertEqual(args[:2] + args[3:], ["systemd-run", "--collect", "--on-active=1",
+                                               self.net.SELF, "join"])
+
+    def test_a_second_tap_gets_a_unit_name_of_its_own(self):
+        self.net.start_switch("join")
+        self.net.start_switch("join")
+        self.assertNotEqual(self.runs[0][2], self.runs[1][2])
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

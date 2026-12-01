@@ -261,6 +261,7 @@ def switch_to_known():
             nmcli("device", "connect", IFACE)  # NetworkManager picks the best saved network
         except NmcliError as e:
             log(f"no saved network joined: {e}")
+            return join_open_network()  # nothing saved in range: no wait for a connection
         return wait_for(MODE_KNOWN) or join_open_network()
 
 
@@ -463,9 +464,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def start_switch(command):
     """Runs `spink-net COMMAND` a second after the answer has gone out, in a transient unit of
-    its own: leaving the access point stops the setup page's unit, and every process in it."""
+    its own: leaving the access point stops the setup page's unit, and every process in it.
+    The unit name is new for each call: systemd-run refuses a name that a unit still holds."""
     try:
-        subprocess.run(["systemd-run", "--collect", f"--unit=spink-net-{command}",
+        subprocess.run(["systemd-run", "--collect", f"--unit=spink-net-{command}-{time.time_ns()}",
                         "--on-active=1", SELF, command], check=True, capture_output=True,
                        text=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as e:

@@ -65,8 +65,8 @@ Hardware remove that second.
   interface later. Other interfaces can need a few ms more or less (a Roland VT-4: 23.1 ms):
   record the reset beside a click from Live, read the gap in ms, and turn the latency page by
   it. The setting is kept across power cycles.
-- **Transport page:** turning the encoder switches between `FrEE`, where the module starts
-  and stops on its own run button, and `Sync`, Link's start/stop sync. The setting is kept
+- **Transport page:** turning the encoder clockwise selects `Sync`, Link's start/stop sync,
+  and counter-clockwise `FrEE`, where the module starts and stops on its own run button. The setting is kept
   across power cycles; a new module starts in `FrEE`. Switched to `FrEE`, the module stops.
 - **Settings:** the latency and the transport setting are saved 2 s after the last turn of
   the encoder, and at the switch-off with `OFF`.

@@ -107,12 +107,16 @@ then
 fi
 
 ## Packages the module never uses (about 400 MB of kernels, 200 MB of firmware); only those
-## installed, so that a second run removes nothing.
+## installed, so that a second run removes nothing. The kernel flavour that is running
+## (the end of `uname -r`, like rpi-v6) stays: on a Pi 2, 3 or Zero 2 it is a v7 or v8.
+FLAVOUR=$(uname -r | sed 's/.*-rpi-/rpi-/')
 REMOVE=$(dpkg-query -W -f='${binary:Package} ${Status}\n' \
   'linux-image-rpi-v7' 'linux-image-rpi-v8' 'linux-headers-rpi-v7' \
   'linux-image-*-rpi-v7' 'linux-image-*-rpi-v8' 'linux-headers-*-rpi-v7' \
   firmware-atheros firmware-mediatek firmware-realtek firmware-libertas mkvtoolnix 2>/dev/null \
-  | awk '/ install ok installed$/ {print $1}')
+  | awk -v flavour="-$FLAVOUR" '/ install ok installed$/ {
+      name = $1; sub(/:.*/, "", name)
+      if (substr(name, length(name) - length(flavour) + 1) != flavour) print $1 }')
 if [ -n "$REMOVE" ]; then
   apt-get purge -y $REMOVE
   echo "removed: $(echo $REMOVE)"
