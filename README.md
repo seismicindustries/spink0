@@ -11,7 +11,7 @@ And the necessary changes & hardware files for the spink-0 adaption.
 |---|---|
 | `src/` | `pinkd`, the Link daemon (C++17): clock/reset via PWM audio, MIDI out, front panel |
 | `modules/link` | git submodule: [Ableton Link](https://github.com/Ableton/link) 4.1.1 |
-| `support/network/` | `spink-net`: WLAN mode switching and the setup page (Python, NetworkManager) |
+| `support/network/` | `spink-net`: WLAN mode switching and the setup page (Python, NetworkManager); `ap/`: the access point (hostapd, dnsmasq) |
 | `support/systemd/` | `pinkd.service`, `spink-netd.service` |
 | `hardware/spink0_adaption/` | spink0 main board (`060_spink0_MB`, KiCad 9) and display board (`060_spink0_DB`, KiCad 5) |
 | `hardware/old_pink-0_hw/` | original pink-0 board (Eagle) |
@@ -23,7 +23,8 @@ And the necessary changes & hardware files for the spink-0 adaption.
   MIDI clock on GPIO14 and runs the front panel. It writes its state to `/run/spink/status.json`.
 - **`spink-netd`** keeps the module reachable: NetworkManager joins saved WLAN networks by itself
   and keeps retrying them; when no saved network is in range (or on request), the module opens its
-  own access point `spink-XXXX` with a setup page.
+  own access point `spink-XXXX` with a setup page. The access point runs on hostapd (NetworkManager
+  hands the WLAN interface over while it is up).
 - Both run as systemd services and are restarted automatically.
 
 ## Front panel
@@ -32,7 +33,7 @@ And the necessary changes & hardware files for the spink-0 adaption.
 |---|---|
 | encoder | change the value shown: tempo (0.25 BPM steps), loop length, clock multiplier |
 | encoder button, short press | next page: tempo → length → clock multiplier → Link peers (`2P`) |
-| encoder button, **held 3 s** | start the access point: shows `----`, then `AP` |
+| encoder button, **held 3 s** | start the access point: shows `----`, then `AP` as long as it is up |
 | run button | start / stop the clock (on press) |
 | run button, **held 3 s** | join the strongest saved network in range: shows `----`, then `NET` (joined) or `----` (none yet, NetworkManager keeps trying). The press also starts/stops the clock. |
 
@@ -60,24 +61,27 @@ cd spink0
 sudo reboot
 ```
 
-Optional: `SPINK_AP_PSK=yourpassword ./install.sh` sets the access point password (default
-`spinkspink`), `SPINK_WIFI_COUNTRY=CH ./install.sh` sets the WLAN country if the Imager did not.
+Optional: `SPINK_AP_PSK=yourpassword ./install.sh` sets the access point password (default: the
+one already set, on a first install `spinkspink`), `SPINK_WIFI_COUNTRY=CH ./install.sh` sets the
+WLAN country if the Imager did not.
 
 `install.sh`:
 
 1. installs the build tools and `libgpiod-dev`, `portaudio19-dev`, `libasound2-dev`,
-   `network-manager`, and updates `firmware-brcm80211` (WLAN chip firmware, see below),
+   `network-manager`, `hostapd`, and updates `firmware-brcm80211` (WLAN chip firmware, see below),
 2. fetches the Link submodule, builds `pinkd` and installs it to `/usr/local/bin/pinkd`,
 3. installs `spink-net` to `/usr/local/bin` and the setup page to `/usr/local/share/spink/www`,
-4. configures NetworkManager: WLAN power saving off, unlimited reconnect attempts, the access
-   point connection `spink-ap` (`spink-` + the end of the MAC address, WPA2), and a DNS rule for
-   the captive portal,
+4. configures NetworkManager (WLAN power saving off, unlimited reconnect attempts) and the access
+   point: `/etc/spink/hostapd.conf` (`spink-` + the end of the MAC address, WPA2, channel 6) and
+   `/etc/spink/dnsmasq-ap.conf` (addresses 10.42.0.x, every DNS name answered with 10.42.0.1 for
+   the captive portal); removes the NetworkManager access point `spink-ap` of earlier versions,
 5. adds to `/boot/firmware/config.txt`: `dtparam=audio=on`, `force_turbo=1`, `enable_uart=1`,
    `dtoverlay=disable-bt`, `dtoverlay=midi-uart0`; in `cmdline.txt` (backup: `cmdline.txt.bak`)
    removes the serial console and adds `snd_bcm2835.enable_headphones=1` (the firmware turns the
    PWM audio output off on the Pi Zero, which has no headphone jack). Bluetooth is not available
    afterwards,
-6. installs and enables `pinkd.service` and `spink-netd.service`.
+6. installs and enables `pinkd.service` and `spink-netd.service`, and installs
+   `spink-ap.service` / `spink-ap-dhcp.service` (not enabled: `spink-net` starts and stops them).
 
 To update: `git pull && git submodule update --init --recursive && ./install.sh && sudo reboot`.
 
@@ -131,6 +135,11 @@ Findings on a test unit (Raspberry Pi OS Trixie, kernel 6.18, December 2026):
   took too long"). From `+rpt3` the Pi Zero W gets the newer firmware 7.45.96.s1 and the access
   point comes up in about 10 s. `install.sh` updates the package; `journalctl -k | grep Firmware`
   shows the version in use.
+- **Access point on hostapd:** with NetworkManager's own access point mode the access point came up
+  and was visible, but no phone or laptop could join it: not one join attempt reached
+  wpa_supplicant. With hostapd (as RaspAP uses) a laptop and a phone joined right away. While the
+  access point is up, NetworkManager leaves wlan0 alone (`nmcli device set wlan0 managed no`) and
+  cannot scan, so the setup page shows the networks found just before the access point started.
 - **Router settings matter.** With the newer firmware the module never joined a router in
   WPA2/WPA3 mixed mode (over 100 rejects in 20 minutes). With the router set to
   - **WPA2 only** (no WPA3, no WPA2/WPA3 transition mode),

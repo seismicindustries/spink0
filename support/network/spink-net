@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""spink0 network control: WLAN mode switching (NetworkManager) and the setup page.
+"""spink0 network control: WLAN mode switching and the setup page.
 
   spink-net status          print the WLAN mode: AP, NET (connected as client) or ----
   spink-net ap              start the module's access point (encoder button, held 3 s)
@@ -8,12 +8,16 @@
   spink-net daemon          setup page + JSON API on port 80; starts the access point when no
                             saved network is in range (run by spink-netd.service)
 
+Saved networks and joining them: NetworkManager. The access point: hostapd + dnsmasq
+(spink-ap.service, spink-ap-dhcp.service); NetworkManager lets go of the interface while it runs.
+On the Pi Zero W, NetworkManager's own access point mode comes up but nobody can join it.
+
 Saved networks use WPA2 (or no encryption), never WPA3: the Pi Zero W's WLAN chip handles WPA3
 badly. NetworkManager gives up on a network after a few rejected connects and then waits for new
 secrets, so while a saved network is in range the daemon starts a connect to the strongest one
 every minute. The access point is only started when no saved network is in range.
 
-All NetworkManager calls go through nmcli with an argument list, never through a shell.
+All commands (nmcli, systemctl, hostapd_cli) run with an argument list, never through a shell.
 Changes (networks, mode) are only accepted while the module is in access point mode, so nobody on
 a venue network can reconfigure it. Standard library only.
 """
@@ -32,17 +36,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-AP_CONNECTION = os.environ.get("SPINK_AP_CONNECTION", "spink-ap")
+AP_SERVICE = os.environ.get("SPINK_AP_SERVICE", "spink-ap.service")
+HOSTAPD_CONF = Path(os.environ.get("SPINK_HOSTAPD_CONF", "/etc/spink/hostapd.conf"))
+HOSTAPD_CTRL = os.environ.get("SPINK_HOSTAPD_CTRL", "/run/hostapd")
+AP_ADDRESS = "10.42.0.1"
+LEGACY_AP_CONNECTION = "spink-ap"  # NetworkManager access point of earlier versions
 IFACE = os.environ.get("SPINK_WLAN_IFACE", "wlan0")
 HTTP_PORT = int(os.environ.get("SPINK_HTTP_PORT", "80"))
 WWW_DIR = Path(os.environ.get("SPINK_WWW_DIR", "/usr/local/share/spink/www"))
 STATUS_FILE = Path(os.environ.get("PINK_STATUS_FILE", "/run/spink/status.json"))
 LOCK_FILE = Path(os.environ.get("SPINK_LOCK_FILE", "/run/spink/net.lock"))
 MODE_FILE = Path(os.environ.get("SPINK_MODE_FILE", "/run/spink/mode"))  # read by pinkd
+SCAN_CACHE = Path(os.environ.get("SPINK_SCAN_CACHE", "/run/spink/scan.json"))
 
 BOOT_GRACE_S = 60      # after start, give NetworkManager this long to join a saved network
 FALLBACK_AFTER_S = 45  # not connected and no saved network in range for this long -> access point
 CHECK_INTERVAL_S = 15
+AP_START_TIMEOUT_S = 20
+HANDOVER_TIMEOUT_S = 20  # after the access point stops, until NetworkManager has the interface
 AP_RETRY_S = 300       # after a failed access point start, wait this long before trying again
 JOIN_RETRY_S = 60      # saved network in range but not connected: start a connect this often
 CONNECT_TIMEOUT_S = 30
@@ -55,19 +66,23 @@ MODE_AP, MODE_CLIENT, MODE_NONE = "AP", "NET", "----"
 
 
 class NmcliError(RuntimeError):
-    pass
+    """A network command (nmcli, systemctl, hostapd_cli) failed."""
+
+
+def run(program, *args, timeout=CONNECT_TIMEOUT_S + 15):
+    try:
+        result = subprocess.run(
+            [program, *args], capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise NmcliError(f"{program} {args[0] if args else ''}: {e}") from e
+    if result.returncode != 0:
+        raise NmcliError(result.stderr.strip() or f"{program} failed ({result.returncode})")
+    return result.stdout
 
 
 def nmcli(*args, timeout=CONNECT_TIMEOUT_S + 15):
-    try:
-        result = subprocess.run(
-            ["nmcli", *args], capture_output=True, text=True, timeout=timeout, check=False
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise NmcliError(f"nmcli {args[0] if args else ''}: {e}") from e
-    if result.returncode != 0:
-        raise NmcliError(result.stderr.strip() or f"nmcli failed ({result.returncode})")
-    return result.stdout
+    return run("nmcli", *args, timeout=timeout)
 
 
 def split_terse(line):
@@ -99,26 +114,63 @@ def active_connection():
     return None
 
 
-def device_busy():
-    """True while NetworkManager is connecting or disconnecting the WLAN interface."""
+def device_state():
+    """NetworkManager's state of the WLAN interface ("connected", "unmanaged", ...), or None."""
     for line in nmcli("-t", "-f", "DEVICE,STATE", "device").splitlines():
         fields = split_terse(line)
         if len(fields) >= 2 and fields[0] == IFACE:
-            return fields[1] not in ("connected", "disconnected", "unavailable")
-    return False
+            return fields[1]
+    return None
+
+
+def device_busy():
+    """True while NetworkManager is connecting or disconnecting the WLAN interface."""
+    return device_state() not in (None, "connected", "disconnected", "unavailable", "unmanaged")
+
+
+# Access point (hostapd) -------------------------------------------------------------------------
+
+
+def ap_running():
+    return subprocess.run(["systemctl", "is-active", "--quiet", AP_SERVICE],
+                          check=False).returncode == 0
+
+
+def hostapd_state():
+    """hostapd's interface state ("ENABLED" once the access point is on air), or None."""
+    try:
+        out = run("hostapd_cli", "-p", HOSTAPD_CTRL, "-i", IFACE, "status", timeout=5)
+    except NmcliError:
+        return None
+    for line in out.splitlines():
+        if line.startswith("state="):
+            return line[len("state="):]
+    return None
+
+
+def ap_ssid():
+    try:
+        for line in HOSTAPD_CONF.read_text().splitlines():
+            if line.startswith("ssid="):
+                return line[len("ssid="):]
+    except OSError:
+        pass
+    return None
 
 
 def current_mode():
+    if ap_running():
+        return MODE_AP
     try:
         name = active_connection()
     except NmcliError:
         return MODE_NONE
-    if name == AP_CONNECTION:
-        return MODE_AP
     return MODE_CLIENT if name else MODE_NONE
 
 
 def ip_address():
+    if ap_running():
+        return AP_ADDRESS
     try:
         out = nmcli("-t", "-f", "IP4.ADDRESS", "device", "show", IFACE)
     except NmcliError:
@@ -143,12 +195,13 @@ def connection_ssid(name):
 
 
 def saved_networks():
-    """Saved WLAN client connections (everything but the access point)."""
+    """Saved WLAN client connections (everything but an access point of an earlier version)."""
     networks = []
     out = nmcli("-t", "-f", "NAME,TYPE", "connection", "show")
     for line in out.splitlines():
         fields = split_terse(line)
-        if len(fields) >= 2 and fields[1] == "802-11-wireless" and fields[0] != AP_CONNECTION:
+        if (len(fields) >= 2 and fields[1] == "802-11-wireless"
+                and fields[0] != LEGACY_AP_CONNECTION):
             networks.append(fields[0])
     return sorted(networks, key=str.lower)
 
@@ -160,7 +213,13 @@ def saved_ssids():
 
 def scan_networks(rescan="auto"):
     """Visible networks, strongest first. rescan: "yes", "no" (NetworkManager's cached list, does
-    not disturb a connection attempt) or "auto". In AP mode this is usually the cached list."""
+    not disturb a connection attempt) or "auto". While the access point runs NetworkManager cannot
+    scan: then it is the list taken just before the access point started."""
+    if ap_running():
+        try:
+            return json.loads(SCAN_CACHE.read_text())
+        except (OSError, ValueError):
+            return []
     seen = {}
     out = nmcli("-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", IFACE,
                 "--rescan", rescan)
@@ -239,13 +298,44 @@ def publishes_mode(switch):
     return wrapper
 
 
+def cache_scan():
+    """Keep the visible networks for the setup page: no scanning while the access point runs."""
+    try:
+        visible = scan_networks(rescan="yes")
+        SCAN_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        SCAN_CACHE.write_text(json.dumps(visible))
+    except (NmcliError, OSError) as e:
+        log(f"no network list for the setup page: {e}")
+
+
 @publishes_mode
 def switch_to_ap():
     with SwitchLock():
         if current_mode() == MODE_AP:
             return MODE_AP  # already up: restarting it would drop a phone that is joining
-        nmcli("connection", "up", AP_CONNECTION)
+        cache_scan()
+        run("systemctl", "start", AP_SERVICE)
+        deadline = time.monotonic() + AP_START_TIMEOUT_S
+        while hostapd_state() != "ENABLED":
+            if time.monotonic() > deadline or not ap_running():
+                run("systemctl", "stop", AP_SERVICE)
+                raise NmcliError("the access point did not start (journalctl -u spink-ap)")
+            time.sleep(1)
+        log(f"access point {ap_ssid()} is up")
     return current_mode()
+
+
+def stop_access_point():
+    """Stop hostapd and wait until NetworkManager has taken the interface back."""
+    run("systemctl", "stop", AP_SERVICE)
+    deadline = time.monotonic() + HANDOVER_TIMEOUT_S
+    while time.monotonic() < deadline:
+        try:
+            if device_state() not in (None, "unmanaged", "unavailable"):
+                return
+        except NmcliError:
+            pass
+        time.sleep(1)
 
 
 @publishes_mode
@@ -254,10 +344,8 @@ def switch_to_client():
     attempts (the Pi Zero W often needs more than one); if none connects, NetworkManager keeps
     trying by itself."""
     with SwitchLock():
-        try:
-            nmcli("connection", "down", AP_CONNECTION, timeout=15)
-        except NmcliError:
-            pass  # was not active
+        if ap_running():
+            stop_access_point()
         time.sleep(2)
         candidates = []
         for _ in range(3):  # scanning right after the AP went down may be refused
@@ -269,6 +357,7 @@ def switch_to_client():
         log("networks in range: " + (", ".join(f"{n} ({s}%)" for n, s in candidates) or "none"))
         for name, _signal in candidates:
             for attempt in range(3):  # 3 x 30 s fits the 150 s pinkd waits
+                wait_until_idle()  # NetworkManager's own autoconnect may be under way
                 if current_mode() == MODE_CLIENT:  # NetworkManager may have been quicker
                     return MODE_CLIENT
                 try:
@@ -279,6 +368,17 @@ def switch_to_client():
                 except NmcliError as e:
                     log(f"joining {name} failed (attempt {attempt + 1}): {e}")
     return current_mode()
+
+
+def wait_until_idle(timeout_s=CONNECT_TIMEOUT_S):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            if not device_busy():
+                return
+        except NmcliError:
+            return
+        time.sleep(1)
 
 
 def join_strongest(in_range):
@@ -388,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def redirect_home(self):
-        host = ip_address() or "10.42.0.1"
+        host = ip_address() or AP_ADDRESS
         self.send_response(HTTPStatus.FOUND)
         self.send_header("Location", f"http://{host}/")
         self.send_header("Content-Length", "0")
@@ -405,15 +505,20 @@ class Handler(BaseHTTPRequestHandler):
             self.serve_page()
         elif path == "/api/status":
             mode = current_mode()
-            try:
-                connection = active_connection()
-            except NmcliError:
-                connection = None
+            connection, ssid = None, None
+            if mode == MODE_AP:
+                ssid = ap_ssid()
+            else:
+                try:
+                    connection = active_connection()
+                except NmcliError:
+                    pass
+                ssid = connection_ssid(connection) if connection else None
             self.send_json({
                 "network": {
                     "mode": mode,
                     "connection": connection,
-                    "ssid": connection_ssid(connection) if connection else None,
+                    "ssid": ssid,
                     "ip": ip_address(),
                 },
                 "daemon": read_daemon_status(),
@@ -448,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/networks":
             ssid = str(data.get("ssid", ""))
             password = str(data.get("password", ""))
-            if not 1 <= len(ssid.encode()) <= 32 or ssid == AP_CONNECTION:
+            if not 1 <= len(ssid.encode()) <= 32 or ssid == LEGACY_AP_CONNECTION:
                 self.send_error_json("The network name must be 1 to 32 bytes long.")
                 return
             if password and not 8 <= len(password) <= 63:

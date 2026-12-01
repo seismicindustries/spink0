@@ -1,0 +1,18 @@
+# spink0 access point (hostapd). Not enabled: `spink-net ap` starts it, `spink-net client` stops it.
+# NetworkManager lets go of wlan0 while it runs: on the Pi Zero W, NetworkManager's own access
+# point mode comes up but no phone or laptop can join it, while hostapd works.
+[Unit]
+Description=spink0 access point (hostapd)
+After=NetworkManager.service
+Wants=spink-ap-dhcp.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/nmcli device set wlan0 managed no
+ExecStartPre=/bin/sleep 2
+ExecStartPre=-/usr/sbin/ip addr flush dev wlan0
+ExecStartPre=/usr/sbin/ip link set wlan0 up
+ExecStartPre=/usr/sbin/ip addr add 10.42.0.1/24 dev wlan0
+ExecStart=/usr/sbin/hostapd /etc/spink/hostapd.conf
+ExecStopPost=-/usr/sbin/ip addr flush dev wlan0
+ExecStopPost=-/usr/bin/nmcli device set wlan0 managed yes

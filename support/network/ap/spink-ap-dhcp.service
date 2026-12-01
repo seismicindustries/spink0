@@ -1,0 +1,9 @@
+# Addresses and captive portal DNS for the spink0 access point; runs while spink-ap.service runs.
+[Unit]
+Description=spink0 access point: DHCP and captive portal DNS (dnsmasq)
+BindsTo=spink-ap.service
+After=spink-ap.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/spink/dnsmasq-ap.conf
