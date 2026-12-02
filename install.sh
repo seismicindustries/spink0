@@ -9,7 +9,8 @@
 ## Run as the normal user from the repository root:   ./install.sh
 ##
 ## Optional environment variables:
-##   SPINK_AP_PSK          password of the module's access point (default: spinkspink)
+##   SPINK_AP_PSK          password of the module's access point (default: the current one, on a
+##                         first install spinkspink)
 ##   SPINK_WIFI_COUNTRY    WLAN country code (e.g. CH, DE), if not set in Raspberry Pi Imager
 ##
 ## The script can be run again after a `git pull` to rebuild and reinstall.
@@ -18,7 +19,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-AP_PSK="${SPINK_AP_PSK:-spinkspink}"
+AP_PSK="${SPINK_AP_PSK:-}"
 MARKER="# spink0 (install.sh)"
 
 step() { echo -e "\n[ \033[1m\033[96mspink0\033[m ] $*"; }
@@ -28,7 +29,8 @@ fail() { echo -e "[ \033[1m\033[31mERROR\033[m ] $*" >&2; exit 1; }
 
 grep -q "Raspberry Pi" /proc/device-tree/model 2>/dev/null || fail "This installer runs on a Raspberry Pi only."
 [ "$(id -u)" -ne 0 ] || fail "Run as the normal user (the script uses sudo where needed)."
-[ ${#AP_PSK} -ge 8 ] && [ ${#AP_PSK} -le 63 ] || fail "SPINK_AP_PSK must be 8 to 63 characters."
+[ -z "$AP_PSK" ] || { [ ${#AP_PSK} -ge 8 ] && [ ${#AP_PSK} -le 63 ]; } \
+  || fail "SPINK_AP_PSK must be 8 to 63 characters."
 
 BOOT=/boot/firmware
 [ -f $BOOT/config.txt ] || fail "$BOOT/config.txt not found: this installer needs a current Raspberry Pi OS."
@@ -39,9 +41,11 @@ step "Install packages"
 sudo apt-get update
 sudo apt-get install -y git cmake build-essential pkg-config \
   libgpiod-dev portaudio19-dev libasound2-dev alsa-utils \
-  network-manager python3 firmware-brcm80211 # pinctrl and raspi-config come with Raspberry Pi OS
+  network-manager python3 firmware-brcm80211 hostapd dnsmasq-base
+# (pinctrl and raspi-config come with Raspberry Pi OS)
 # firmware-brcm80211 1:20260519-1~bpo13+1+rpt3 or newer: WLAN chip firmware for the Pi Zero W
 # with which its access point works (with the older firmware every access point start fails).
+# hostapd runs the access point (spink-ap.service); its own hostapd.service stays off.
 
 step "Fetch submodules (Ableton Link)"
 git submodule sync --recursive
@@ -65,9 +69,8 @@ step "Configure NetworkManager"
 sudo install -m 644 support/network/NetworkManager/conf.d/spink.conf /etc/NetworkManager/conf.d/spink.conf
 # driver options of an earlier version: they made no difference, back to the Raspberry Pi OS defaults
 sudo rm -f /etc/modprobe.d/spink-brcmfmac.conf
-sudo install -d /etc/NetworkManager/dnsmasq-shared.d
-sudo install -m 644 support/network/NetworkManager/dnsmasq-shared.d/spink-captive.conf \
-  /etc/NetworkManager/dnsmasq-shared.d/spink-captive.conf
+# captive portal file of the earlier NetworkManager access point (now in dnsmasq-ap.conf)
+sudo rm -f /etc/NetworkManager/dnsmasq-shared.d/spink-captive.conf
 
 if [ -n "${SPINK_WIFI_COUNTRY:-}" ]; then
   sudo raspi-config nonint do_wifi_country "$SPINK_WIFI_COUNTRY"
@@ -79,20 +82,44 @@ fi
 sudo rfkill unblock wifi || true
 sudo systemctl reload NetworkManager || true
 
-# Access point: "spink-" + the last 4 hex digits of the WLAN MAC address
+step "Configure the access point (hostapd + dnsmasq)"
+# Network name: "spink-" + the last 4 hex digits of the WLAN MAC address. Password: SPINK_AP_PSK,
+# else the one already set (also from the NetworkManager access point of earlier versions).
 SUFFIX=$(tr -d ':' < /sys/class/net/wlan0/address | tail -c 5)
 AP_SSID="spink-${SUFFIX}"
+if [ -z "$AP_PSK" ]; then
+  AP_PSK=$(sudo sed -n 's/^wpa_passphrase=//p' /etc/spink/hostapd.conf 2>/dev/null || true)
+fi
+if [ -z "$AP_PSK" ] && nmcli -t -f NAME connection show | grep -qx "spink-ap"; then
+  AP_PSK=$(sudo nmcli -s -g 802-11-wireless-security.psk connection show spink-ap || true)
+fi
+AP_PSK="${AP_PSK:-spinkspink}"
+WIFI_COUNTRY=$(sudo raspi-config nonint get_wifi_country 2>/dev/null || true)
+
+sudo install -d -m 755 /etc/spink
+sudo install -m 600 /dev/null /etc/spink/hostapd.conf
+sudo tee /etc/spink/hostapd.conf > /dev/null <<EOF
+# spink0 access point, written by install.sh (run it again to change the password)
+interface=wlan0
+driver=nl80211
+ctrl_interface=/run/hostapd
+ssid=$AP_SSID
+hw_mode=g
+channel=6
+ieee80211n=1
+wmm_enabled=1
+${WIFI_COUNTRY:+country_code=$WIFI_COUNTRY
+ieee80211d=1
+}auth_algs=1
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$AP_PSK
+EOF
+sudo install -m 644 support/network/ap/dnsmasq-ap.conf /etc/spink/dnsmasq-ap.conf
+# the NetworkManager access point of earlier versions: no one could join it
 if nmcli -t -f NAME connection show | grep -qx "spink-ap"; then
-  sudo nmcli connection modify spink-ap 802-11-wireless-security.psk "$AP_PSK"
-else
-  sudo nmcli connection add type wifi ifname wlan0 con-name spink-ap autoconnect no \
-    ssid "$AP_SSID" \
-    802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 \
-    802-11-wireless.powersave 2 \
-    802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.proto rsn \
-    802-11-wireless-security.pairwise ccmp 802-11-wireless-security.group ccmp \
-    802-11-wireless-security.psk "$AP_PSK" \
-    ipv4.method shared ipv4.addresses 10.42.0.1/24 ipv6.method disabled
+  sudo nmcli connection delete spink-ap
 fi
 
 # Boot configuration -----------------------------------------------------------------------------
@@ -131,6 +158,10 @@ sudo systemctl disable serial-getty@ttyAMA0.service serial-getty@serial0.service
 step "Install and enable the services"
 sudo install -m 644 support/systemd/pinkd.service /etc/systemd/system/pinkd.service
 sudo install -m 644 support/systemd/spink-netd.service /etc/systemd/system/spink-netd.service
+# access point units: not enabled, spink-net starts and stops them
+sudo install -m 644 support/network/ap/spink-ap.service /etc/systemd/system/spink-ap.service
+sudo install -m 644 support/network/ap/spink-ap-dhcp.service \
+  /etc/systemd/system/spink-ap-dhcp.service
 sudo systemctl daemon-reload
 sudo systemctl enable pinkd.service spink-netd.service
 
@@ -138,7 +169,7 @@ step "Done. Reboot now:  sudo reboot"
 cat <<EOF
 
   Access point (hold the encoder button for 3 s, or automatic when no known network is in range):
-    network:   $(nmcli -t -f 802-11-wireless.ssid connection show spink-ap | cut -d: -f2)
+    network:   $AP_SSID
     password:  $AP_PSK
     setup:     http://10.42.0.1/  (opens by itself on most phones)
 
