@@ -33,7 +33,7 @@ And the necessary changes & hardware files for the spink-0 adaption.
 |---|---|
 | encoder | change the value shown: tempo (0.25 BPM steps), loop length, clock multiplier |
 | encoder button, short press | next page: tempo → length → clock multiplier → Link peers (`2P`) |
-| encoder button, **held 3 s** | start the access point: shows `----`, then `AP` as long as it is up |
+| encoder button, **held 3 s** | start the access point: shows `----`, then `AP` for 3 s, then the current page again |
 | run button | start / stop the clock (on press) |
 | run button, **held 3 s** | join the strongest saved network in range: shows `----`, then `NET` (joined) or `----` (none yet, NetworkManager keeps trying). The press also starts/stops the clock. |
 

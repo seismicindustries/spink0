@@ -32,8 +32,8 @@ namespace pi
 //!
 //! - encoder: change the value shown (tempo, loop length, clock multiplier)
 //! - encoder button, short press: next display page (tempo, length, ppqn, peers)
-//! - encoder button, held 3 s: start the module's own WLAN access point (the display shows "AP"
-//!   while it is up)
+//! - encoder button, held 3 s: start the module's own WLAN access point (the display shows "----",
+//!   then "AP" for 3 s, then the current page again: the clock runs in both WLAN modes)
 //! - run button: start/stop the clock (on press)
 //! - run button, held 3 s: join the strongest saved WLAN network in range (the press has already
 //!   started/stopped the clock; switching modes interrupts the session anyway)
@@ -110,9 +110,6 @@ private:
   bool m_runButtonDown{false};
   bool m_runButtonLongFired{false};
   Clock::time_point m_runButtonDownSince{};
-  Clock::time_point m_wlanModeCheckedAt{};
-
-  std::atomic_bool m_accessPointUp{false}; // read from spink-net's mode file by the input thread
 
   std::atomic_bool m_engineRunning{false};
 

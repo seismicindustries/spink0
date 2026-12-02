@@ -8,8 +8,6 @@
 #include "ui/UserInterfacePiZero.h"
 
 #include <cmath>
-#include <cstdlib>
-#include <fstream>
 #include <sstream>
 
 // -------------------------------------------------------------------------------------------------
@@ -45,17 +43,6 @@ const auto kInputPollTimeout = std::chrono::milliseconds(50);
 const auto kLongPressDuration = std::chrono::seconds(3);
 const auto kMessageDuration = std::chrono::seconds(3);
 const auto kSwitchingTimeout = std::chrono::seconds(150); // spink-net tries several networks
-const auto kWlanModePollPeriod = std::chrono::seconds(1);
-const char* kDefaultWlanModeFile = "/run/spink/mode"; // written by spink-net
-
-//! True while the module's access point is up (spink-net writes "AP" to the mode file).
-bool accessPointUp()
-{
-  const char* path = std::getenv("SPINK_MODE_FILE");
-  std::ifstream file(path != nullptr ? path : kDefaultWlanModeFile);
-  std::string mode;
-  return (file >> mode) && mode == "AP";
-}
 
 const uint8_t kDisplayFontData[] = {
 #include "Font7Seg.h"
@@ -306,13 +293,10 @@ void UserInterfacePiZero::displayLoop()
         m_message.clear();
         m_updateUI = true; // back to the current page
       }
-      // While the access point is up the display keeps showing "AP" (setting up takes a while).
-      static const std::string kAccessPoint{"AP"};
-      const auto& text =
-        !m_message.empty() ? m_message : (m_accessPointUp ? kAccessPoint : m_displayString);
+      const auto& text = !m_message.empty() ? m_message : m_displayString;
       const std::string padded = std::string(4 - std::min<std::size_t>(4, text.size()), ' ') + text;
       digitChar = padded[currentDigit];
-      showDot = m_message.empty() && !m_accessPointUp && m_displayShowDot && currentDigit == 2;
+      showDot = m_message.empty() && m_displayShowDot && currentDigit == 2;
     }
 
     writeDigit(currentDigit, digitChar, showDot);
@@ -449,11 +433,6 @@ void UserInterfacePiZero::inputLoop()
     }
 
     const auto now = Clock::now();
-    if (now - m_wlanModeCheckedAt >= kWlanModePollPeriod)
-    {
-      m_wlanModeCheckedAt = now;
-      m_accessPointUp = accessPointUp();
-    }
     if (m_encoderButtonDown && !m_encoderButtonLongFired
         && now - m_encoderButtonDownSince >= kLongPressDuration)
     {
