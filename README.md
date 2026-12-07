@@ -176,8 +176,24 @@ The MIDI OUT jack sends MIDI clock (24 per beat) locked to the Link session:
 
 MIDI clock is always 24 per beat; the clock multiplier only affects the CV clock output.
 
-Hardware: solder jumpers J5/J6 route GPIO14 to the MIDI driver (and GPIO20 to the tempo LED),
-J2/J3 select TRS type A or B for the 3.5 mm jack.
+Hardware:
+
+- solder jumpers **J5/J6 on 2–3**: GPIO14 to the MIDI driver (J6), GPIO20 to the tempo LED (J5),
+- solder jumpers **J2/J3** select the TRS type of the 3.5 mm jack (stereo jack). Always set both
+  the same way; mixed, both jack contacts are on the same net and nothing is sent:
+
+  | J2 and J3 | tip | ring | TRS type |
+  |---|---|---|---|
+  | both 1–2 | source (+5 V via 220 Ω, DIN pin 4) | sink (DIN pin 5) | A (MIDI standard; Korg, Make Noise, most newer devices) |
+  | both 2–3 | sink (DIN pin 5) | source (+5 V via 220 Ω, DIN pin 4) | B (Arturia BeatStep Pro, older Novation) |
+
+- the sleeve is not connected: the MIDI current loop runs only over tip and ring (DIN pins 4 and 5).
+- use a **MIDI** TRS-to-DIN adapter of the matching type. Some devices also come with TRS-to-DIN
+  adapters for analog clock (the BeatStep Pro's sync adapters, for example): these look the same
+  but do not carry MIDI.
+- to check the output without a receiver: GPIO14 shows a 128 µs low pulse per clock byte (0xF8 at
+  31250 baud: start bit plus three 0 bits) every 1/24 beat; with a resistor of a few kΩ between
+  tip and ring, the same pulse appears at the Q3 collector, switching between 0 and 5 V.
 
 `pinkd` opens `/dev/serial0` at "38400" baud, which `dtoverlay=midi-uart0` turns into 31250.
 Without that setup (or on a desktop build) MIDI out is disabled and a warning is logged.
@@ -189,6 +205,8 @@ Run on a spink0 with a Pi Zero W (Raspberry Pi OS Trixie, December 2026):
 - the display digit on **GPIO15** (UART RX) works next to MIDI out on GPIO14,
 - PWM audio: `audio: bcm2835 Headphones (hw:0,0) @ 11025 Hz` in `journalctl -u pinkd` (the ALSA
   "Evaluate error" lines before it come from PortAudio probing devices and are harmless),
-- MIDI clock out on `/dev/serial0`,
+- MIDI clock out on `/dev/serial0`: an Elektron Digitone follows tempo, start and stop (Digitone:
+  SETTINGS → MIDI CONFIG → SYNC → CLOCK RECEIVE and TRANSPORT RECEIVE on; J2/J3 on 2–3 with a
+  type B adapter),
 - WLAN: access point, joining saved networks and switching between them, see
   [WLAN on the Pi Zero W](#wlan-on-the-pi-zero-w).
