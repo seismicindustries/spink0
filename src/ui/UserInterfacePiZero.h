@@ -34,7 +34,7 @@ namespace pi
 //! - encoder button, short press: next display page (tempo, length, ppqn, peers)
 //! - encoder button, held 3 s: start the module's own WLAN access point (the display shows "----",
 //!   then "AP" for 3 s, then the current page again: the clock runs in both WLAN modes)
-//! - run button: start/stop the clock (on press)
+//! - run button: start/stop the clock (on press), with Link start/stop sync the whole session
 //! - run button, held 3 s: join the strongest saved WLAN network in range (the press has already
 //!   started/stopped the clock; switching modes interrupts the session anyway)
 //! - encoder button held + run button: open / close the settings (offsets against Link, saved on

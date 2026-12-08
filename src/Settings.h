@@ -22,8 +22,12 @@ namespace pi
 //! (systemd StateDirectory of pinkd.service), $PINK_SETTINGS_FILE overrides it.
 struct Settings
 {
+  double tempo{120.};               //!< set on the module (a Link session's tempo wins)
+  double loopLength{4.};            //!< beats
+  std::string clockMultiplier{"1"}; //!< label, e.g. "1/4", "24"
   double analogOffsetMs{0.};
   double midiOffsetMs{0.};
+  bool startStopSync{true}; //!< share start/stop with the Link session (file only)
 
   static std::string path();
 

@@ -36,8 +36,11 @@ public:
   };
 
   Engine(ableton::Link& link);
+  //! Start / stop requests, applied by the audio thread to the Link session state (shared with
+  //! the other peers when start/stop sync is enabled).
   void startPlaying();
   void stopPlaying();
+  //! Any thread: the play state as last applied by the audio thread (local or from a peer).
   bool isPlaying() const;
 
   std::size_t bufferSize() const;
@@ -76,16 +79,16 @@ public:
   //! Any thread.
   Diagnostics diagnostics() const;
 
-  //! Any thread. Incremented by the audio thread each time it applies a start, i.e. when beat 0
-  //! (the start of the clock outputs) has been placed on the timeline.
+  //! Any thread. Incremented by the audio thread each time it applies a start (ours or a peer's),
+  //! i.e. when beat 0 (the start of the clock outputs) has been placed on the timeline.
   std::uint32_t startGeneration() const;
 
 private:
   struct Data
   {
     double requestedTempo;
-    bool resetBeatTime;
-    bool isPlaying;
+    bool requestStart;
+    bool requestStop;
     double quantum;
     double clockMultiplier;
   };
@@ -119,6 +122,7 @@ private:
   std::atomic<std::uint32_t> m_beatJumps;
   std::atomic<std::int32_t> m_lastBeatJumpUs;
   std::atomic<std::uint32_t> m_startGeneration;
+  std::atomic_bool m_isPlaying;
 
   std::atomic<std::int64_t> m_analogOffsetUs{0};
   std::atomic<std::int64_t> m_midiOffsetUs{0};

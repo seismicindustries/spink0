@@ -18,8 +18,12 @@ namespace
 {
 
 const char* kDefaultPath = "/var/lib/spink/settings.conf";
+const char* kKeyTempo = "tempo";
+const char* kKeyLoopLength = "loop_length";
+const char* kKeyClockMultiplier = "clock_multiplier";
 const char* kKeyAnalogOffset = "analog_offset_ms";
 const char* kKeyMidiOffset = "midi_offset_ms";
+const char* kKeyStartStopSync = "start_stop_sync";
 
 bool parseNumber(const std::string& text_, double& value_)
 {
@@ -73,7 +77,33 @@ Settings Settings::load()
     }
     const auto key = line.substr(0, equals);
     const auto value = line.substr(equals + 1);
-    if (key == kKeyAnalogOffset)
+    double number = 0.;
+    if (key == kKeyTempo)
+    {
+      if (parseNumber(value, number) && number >= 20. && number <= 999.)
+      {
+        settings.tempo = number;
+      }
+    }
+    else if (key == kKeyLoopLength)
+    {
+      if (parseNumber(value, number) && number > 0. && number <= 999.)
+      {
+        settings.loopLength = number;
+      }
+    }
+    else if (key == kKeyClockMultiplier)
+    {
+      settings.clockMultiplier = value; // checked against the known labels by Pink
+    }
+    else if (key == kKeyStartStopSync)
+    {
+      if (parseNumber(value, number))
+      {
+        settings.startStopSync = number != 0.;
+      }
+    }
+    else if (key == kKeyAnalogOffset)
     {
       parseNumber(value, settings.analogOffsetMs);
     }
@@ -90,9 +120,14 @@ Settings Settings::load()
 bool Settings::save() const
 {
   std::ostringstream text;
-  text << "# pinkd settings, written by pinkd (front panel settings menu)\n"
+  text.precision(10);
+  text << "# pinkd settings, written by pinkd. Edit only while pinkd is stopped.\n"
+       << kKeyTempo << "=" << tempo << "\n"
+       << kKeyLoopLength << "=" << loopLength << "\n"
+       << kKeyClockMultiplier << "=" << clockMultiplier << "\n"
        << kKeyAnalogOffset << "=" << analogOffsetMs << "\n"
-       << kKeyMidiOffset << "=" << midiOffsetMs << "\n";
+       << kKeyMidiOffset << "=" << midiOffsetMs << "\n"
+       << kKeyStartStopSync << "=" << (startStopSync ? 1 : 0) << "\n";
 
   const std::string target = path();
   const std::string tmpPath = target + ".tmp";
