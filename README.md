@@ -36,6 +36,7 @@ And the necessary changes & hardware files for the spink-0 adaption.
 | encoder button, **held 3 s** | start the access point: shows `----`, then `AP` for 3 s, then the current page again |
 | run button | start / stop the clock (on press) |
 | run button, **held 3 s** | join the strongest saved network in range: shows `----`, then `NET` (joined) or `----` (none yet, NetworkManager keeps trying). The press also starts/stops the clock. |
+| **hold the encoder button, then press run** | open / close the [offset settings](#offsets) |
 
 ## Installation
 
@@ -156,6 +157,31 @@ Findings on a test unit (Raspberry Pi OS Trixie, kernel 6.18, December 2026):
   by itself, so `spink-netd` starts a connect to the strongest saved network in range every
   minute, and does not start its access point while one is in range.
 - The log line `FT: Invalid key management type` is harmless.
+
+### Offsets
+
+The analog outputs (clock and reset together) and MIDI out each have an offset against the Link
+timeline, to line up gear that reacts late (or early):
+
+- **positive** = the output comes later, **negative** = earlier (to make up for a receiver that
+  reacts late), **-99.0 to +99.0 ms in 0.5 ms steps**.
+- **open / close:** hold the encoder button and press run. Neither button does its usual job then.
+- **in the settings:**
+  - the display shows `CLK` for a second and the **ppqn LED blinks**: offset of the analog outputs,
+  - a short press on the encoder button switches to `MIDI`, the **length LED blinks**: offset of
+    MIDI out (and back),
+  - turning the encoder changes the value, shown in ms (`-12.5`),
+  - run still starts / stops the clock, so the effect can be checked right away.
+- the settings close by themselves after 10 s without input. Closing saves them to
+  `/var/lib/spink/settings.conf` (`ERR` on the display if that fails); they are loaded at start
+  (`journalctl -t pinkd` shows them) and are part of `/run/spink/status.json`.
+- with a negative offset, a start is placed that much later on the timeline (at most 99 ms), so
+  the first clock pulse and the MIDI Start are not missed.
+- changing an offset while the clock runs shifts the output by 0.5 ms per step: a pulse can come
+  a little early or late once.
+
+How much offset a device needs can be measured, for example by recording its output in Live
+(with Link on) and reading the distance to the grid.
 
 ### Audio device
 

@@ -18,6 +18,8 @@ RestartSec=2
 RuntimeDirectory=spink
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+# /var/lib/spink/settings.conf: settings kept across restarts (offsets)
+StateDirectory=spink
 # realtime audio and MIDI threads
 LimitRTPRIO=99
 LimitMEMLOCK=infinity

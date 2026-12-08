@@ -7,6 +7,11 @@
 
 #include "Pink.h"
 
+#include <algorithm>
+#include <cmath>
+
+#include "Settings.h"
+
 // -------------------------------------------------------------------------------------------------
 
 namespace
@@ -115,6 +120,10 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_) : m_link(temp
   setLoopLength(length_);
 
   m_audio.engine().setClockMultiplier(k_clockMultipliers[m_currentClockMultiplier].value);
+
+  const auto settings = Settings::load();
+  setAnalogOffsetMs(settings.analogOffsetMs);
+  setMidiOffsetMs(settings.midiOffsetMs);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -288,6 +297,50 @@ void Pink::setClockMultiplierIndex(std::size_t index_)
 std::size_t Pink::numPeers() const
 {
   return m_link.numPeers();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+namespace
+{
+double clampOffsetMs(double offsetMs_)
+{
+  const auto steps = std::round(offsetMs_ / Pink::kOffsetStepMs);
+  return std::max(-Pink::kMaxOffsetMs, std::min(Pink::kMaxOffsetMs, steps * Pink::kOffsetStepMs));
+}
+
+std::chrono::microseconds toMicros(double ms_)
+{
+  return std::chrono::microseconds(std::llround(ms_ * 1000.));
+}
+} // namespace
+
+double Pink::analogOffsetMs() const
+{
+  return m_audio.engine().analogOffset().count() / 1000.;
+}
+
+void Pink::setAnalogOffsetMs(double offsetMs_)
+{
+  m_audio.engine().setAnalogOffset(toMicros(clampOffsetMs(offsetMs_)));
+}
+
+double Pink::midiOffsetMs() const
+{
+  return m_audio.engine().midiOffset().count() / 1000.;
+}
+
+void Pink::setMidiOffsetMs(double offsetMs_)
+{
+  m_audio.engine().setMidiOffset(toMicros(clampOffsetMs(offsetMs_)));
+}
+
+bool Pink::saveSettings() const
+{
+  Settings settings;
+  settings.analogOffsetMs = analogOffsetMs();
+  settings.midiOffsetMs = midiOffsetMs();
+  return settings.save();
 }
 
 // -------------------------------------------------------------------------------------------------

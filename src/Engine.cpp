@@ -178,6 +178,28 @@ void Engine::setOutputLatency(Latency latency_)
 
 // -------------------------------------------------------------------------------------------------
 
+std::chrono::microseconds Engine::analogOffset() const
+{
+  return std::chrono::microseconds(m_analogOffsetUs.load());
+}
+
+void Engine::setAnalogOffset(std::chrono::microseconds offset_)
+{
+  m_analogOffsetUs = offset_.count();
+}
+
+std::chrono::microseconds Engine::midiOffset() const
+{
+  return std::chrono::microseconds(m_midiOffsetUs.load());
+}
+
+void Engine::setMidiOffset(std::chrono::microseconds offset_)
+{
+  m_midiOffsetUs = offset_.count();
+}
+
+// -------------------------------------------------------------------------------------------------
+
 const Engine::AudioBuffer& Engine::bufferClock() const
 {
   return m_bufferClock;
@@ -204,11 +226,16 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   std::fill(m_bufferClock.begin(), m_bufferClock.end(), 0.);
   std::fill(m_bufferReset.begin(), m_bufferReset.end(), 0.);
 
+  const auto analogOffset = this->analogOffset();
+  const auto midiOffset = this->midiOffset();
+
   if (engineData.resetBeatTime)
   {
-    // Reset the timeline so that beat 0 lands at the beginning of
-    // this buffer and clear the flag.
-    timeline.requestBeatAtTime(0, hostTime, engineData.quantum);
+    // Reset the timeline so that beat 0 lands at the beginning of this buffer, or later by the
+    // largest negative offset: an output that runs ahead must still see beat 0 in its future,
+    // or its first clock pulse / MIDI Start would be missed.
+    const auto lead = std::max({std::chrono::microseconds(0), -analogOffset, -midiOffset});
+    timeline.requestBeatAtTime(0, hostTime + lead, engineData.quantum);
   }
 
   if (engineData.requestedTempo > 0)
@@ -250,12 +277,26 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
     m_hasExpectedBeat = true;
   }
 
+  // The outputs show the timeline as it was analogOffset earlier (positive offset: later pulses).
+  // When the offset changes, the last pulse times move with it, so a pulse in progress keeps its
+  // length.
+  if (analogOffset != m_renderedAnalogOffset)
+  {
+    const auto delta = analogOffset - m_renderedAnalogOffset;
+    m_timeAtLastClick -= delta;
+    m_timeAtLastReset -= delta;
+    m_renderedAnalogOffset = analogOffset;
+  }
+
   if (engineData.isPlaying)
   {
     // As long as the engine is playing, generate metronome clicks in
     // the buffer at the appropriate beats.
-    renderMetronomeIntoBuffer(
-      timeline, engineData.quantum, engineData.clockMultiplier, hostTime, numSamples);
+    renderMetronomeIntoBuffer(timeline,
+      engineData.quantum,
+      engineData.clockMultiplier,
+      hostTime - analogOffset,
+      numSamples);
   }
 }
 

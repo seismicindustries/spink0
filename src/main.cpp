@@ -24,6 +24,7 @@
 #include <pink-config.h>
 
 #include "Pink.h"
+#include "Settings.h"
 #include "StatusFile.h"
 
 #include "ui/UserInterfaceNone.h"
@@ -188,6 +189,10 @@ int main(int /*argc_*/, char* /*argv_*/[])
     // Exactly one instance: every Pink owns its own Link peer and its own audio stream.
     auto pink = std::make_shared<Pink>(120., 4., 1.0);
     log.info("audio: %s", pink->audioDescription().c_str());
+    log.info("offsets: analog %+.1f ms, MIDI %+.1f ms (%s)",
+      pink->analogOffsetMs(),
+      pink->midiOffsetMs(),
+      Settings::path().c_str());
 
     LogListener logListener(pink, log);
 

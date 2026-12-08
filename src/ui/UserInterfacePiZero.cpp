@@ -8,6 +8,7 @@
 #include "ui/UserInterfacePiZero.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <sstream>
 
 // -------------------------------------------------------------------------------------------------
@@ -43,6 +44,9 @@ const auto kInputPollTimeout = std::chrono::milliseconds(50);
 const auto kLongPressDuration = std::chrono::seconds(3);
 const auto kMessageDuration = std::chrono::seconds(3);
 const auto kSwitchingTimeout = std::chrono::seconds(150); // spink-net tries several networks
+const auto kSettingsTimeout = std::chrono::seconds(10);  // settings close without input
+const auto kSettingsLabelDuration = std::chrono::seconds(1);
+const auto kBlinkPeriod = std::chrono::milliseconds(250);
 
 const uint8_t kDisplayFontData[] = {
 #include "Font7Seg.h"
@@ -199,6 +203,52 @@ void UserInterfacePiZero::display(const std::string& value_)
 
 // -------------------------------------------------------------------------------------------------
 
+void UserInterfacePiZero::displayOffset(double offsetMs_)
+{
+  const auto tenths = std::lround(offsetMs_ * 10.);
+  const auto magnitude = std::labs(tenths);
+  std::string text = (tenths < 0 ? "-" : "") + std::to_string(magnitude / 10)
+                     + std::to_string(magnitude % 10);
+  text = std::string(text.size() < 4 ? 4 - text.size() : 0, ' ') + text.substr(0, 4);
+
+  std::lock_guard<std::mutex> lock(m_mtxDisplay);
+  m_displayString = text;
+  m_displayShowDot = true; // after the third digit: "-12.5"
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void UserInterfacePiZero::openSettings()
+{
+  m_settingsPage = SettingsPage::analogOffset;
+  showSettingsPage();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void UserInterfacePiZero::closeSettings()
+{
+  m_settingsPage = SettingsPage::closed;
+  if (!m_pink->saveSettings())
+  {
+    showMessage("ERR", kMessageDuration); // settings stay in effect until the next restart
+  }
+  m_updateUI = true;
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void UserInterfacePiZero::showSettingsPage()
+{
+  const auto now = Clock::now();
+  m_settingsLastInput = now;
+  m_blinkToggledAt = now;
+  m_blinkOn = true;
+  showMessage(m_settingsPage == SettingsPage::midiOffset ? "MIDI" : "CLK", kSettingsLabelDuration);
+}
+
+// -------------------------------------------------------------------------------------------------
+
 void UserInterfacePiZero::showMessage(const std::string& text_, Clock::duration duration_)
 {
   {
@@ -214,6 +264,27 @@ void UserInterfacePiZero::showMessage(const std::string& text_, Clock::duration 
 void UserInterfacePiZero::registerCallbacks()
 {
   onEncoderChanged([this](bool clockwise_, bool /*buttonPressed_*/) {
+    const auto settingsPage = m_settingsPage.load();
+    if (settingsPage != SettingsPage::closed)
+    {
+      const double step = clockwise_ ? Pink::kOffsetStepMs : -Pink::kOffsetStepMs;
+      if (settingsPage == SettingsPage::analogOffset)
+      {
+        m_pink->setAnalogOffsetMs(m_pink->analogOffsetMs() + step);
+      }
+      else
+      {
+        m_pink->setMidiOffsetMs(m_pink->midiOffsetMs() + step);
+      }
+      m_settingsLastInput = Clock::now();
+      {
+        std::lock_guard<std::mutex> lock(m_mtxDisplay);
+        m_message.clear(); // turning shows the value right away (no need to wait for the label)
+      }
+      m_updateUI = true;
+      return;
+    }
+
     switch (m_displayState.load())
     {
       case DisplayState::tempo:
@@ -251,6 +322,15 @@ void UserInterfacePiZero::registerCallbacks()
   onRunButtonPressed([this]() { m_pink->togglePlay(); });
 
   onEncoderButtonPressed([this]() {
+    const auto settingsPage = m_settingsPage.load();
+    if (settingsPage != SettingsPage::closed)
+    {
+      m_settingsPage = settingsPage == SettingsPage::analogOffset ? SettingsPage::midiOffset
+                                                                  : SettingsPage::analogOffset;
+      showSettingsPage();
+      return;
+    }
+
     switch (m_displayState.load())
     {
       case DisplayState::tempo:
@@ -338,6 +418,19 @@ void UserInterfacePiZero::updateUI()
     numPeers = m_numPeers;
   }
 
+  const auto settingsPage = m_settingsPage.load();
+  if (settingsPage != SettingsPage::closed)
+  {
+    // Settings: the blinking LED tells which offset is shown (ppqn: analog, length: MIDI).
+    const bool analog = settingsPage == SettingsPage::analogOffset;
+    m_leds.set(static_cast<std::size_t>(Led::running), m_engineRunning);
+    m_leds.set(static_cast<std::size_t>(Led::tempo), false);
+    m_leds.set(static_cast<std::size_t>(Led::length), !analog && m_blinkOn);
+    m_leds.set(static_cast<std::size_t>(Led::ppqn), analog && m_blinkOn);
+    displayOffset(analog ? m_pink->analogOffsetMs() : m_pink->midiOffsetMs());
+    return;
+  }
+
   const auto state = m_displayState.load();
   m_leds.set(static_cast<std::size_t>(Led::running), m_engineRunning);
   m_leds.set(static_cast<std::size_t>(Led::tempo), state == DisplayState::tempo);
@@ -401,11 +494,28 @@ void UserInterfacePiZero::inputLoop()
       }
       else if (event.offset == kPinBtnRun)
       {
-        if (pressed)
+        if (pressed && m_encoderButtonDown)
+        {
+          // Encoder button held + run: open / close the settings. Neither button does its own
+          // job then (no start/stop, no page change, no WLAN switch on a long hold).
+          m_runButtonDown = true;
+          m_runButtonLongFired = true;
+          m_encoderButtonLongFired = true;
+          if (m_settingsPage.load() == SettingsPage::closed)
+          {
+            openSettings();
+          }
+          else
+          {
+            closeSettings();
+          }
+        }
+        else if (pressed)
         {
           m_runButtonDown = true;
           m_runButtonLongFired = false;
           m_runButtonDownSince = Clock::now();
+          m_settingsLastInput = m_runButtonDownSince;
           runButtonPressed(); // on press: starting the clock should not wait for the release
         }
         else
@@ -433,6 +543,23 @@ void UserInterfacePiZero::inputLoop()
     }
 
     const auto now = Clock::now();
+    if (m_settingsPage.load() != SettingsPage::closed)
+    {
+      if (m_encoderButtonDown || m_runButtonDown)
+      {
+        m_settingsLastInput = now; // a held button is input too
+      }
+      if (now - m_settingsLastInput >= kSettingsTimeout)
+      {
+        closeSettings();
+      }
+      else if (now - m_blinkToggledAt >= kBlinkPeriod)
+      {
+        m_blinkToggledAt = now;
+        m_blinkOn = !m_blinkOn;
+        m_updateUI = true;
+      }
+    }
     if (m_encoderButtonDown && !m_encoderButtonLongFired
         && now - m_encoderButtonDownSince >= kLongPressDuration)
     {

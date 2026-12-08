@@ -235,8 +235,11 @@ void MidiOut::run()
     const auto quantum = m_engine.quantum();
     const auto state = m_link.captureAppSessionState();
 
+    // User offset: a tick at Link time t goes out at t + offset (negative: ahead of Link).
+    const auto offset = m_engine.midiOffset();
+
     // Earliest tick we can still deliver in time: account for the longest message (5 bytes).
-    const auto beatNow = state.beatAtTime(now + 5 * kByteTime, quantum);
+    const auto beatNow = state.beatAtTime(now - offset + 5 * kByteTime, quantum);
     auto tick = static_cast<std::int64_t>(std::floor(beatNow * kTicksPerBeat)) + 1;
     if (lastSentTick != std::numeric_limits<std::int64_t>::min()
         && std::llabs(tick - (lastSentTick + 1)) <= kTicksPerBeat)
@@ -245,7 +248,8 @@ void MidiOut::run()
       // (immediately) rather than dropped. Only a real timeline jump (> 1 beat) resynchronizes.
       tick = lastSentTick + 1;
     }
-    const auto tickTime = state.timeAtBeat(static_cast<double>(tick) / kTicksPerBeat, quantum);
+    const auto tickTime
+      = state.timeAtBeat(static_cast<double>(tick) / kTicksPerBeat, quantum) + offset;
 
     if (tickTime - now > kMaxSleep)
     {

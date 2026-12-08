@@ -81,6 +81,8 @@ bool StatusFile::write(const Pink& pink_)
        << "\"loopLength\":" << pink_.loopLength() << ","
        << "\"clockMultiplier\":" << jsonString(pink_.clockMultiplierLabel()) << ","
        << "\"peers\":" << pink_.numPeers() << ","
+       << "\"analogOffsetMs\":" << pink_.analogOffsetMs() << ","
+       << "\"midiOffsetMs\":" << pink_.midiOffsetMs() << ","
        << "\"audio\":" << jsonString(m_audioDescription) << ","
        << "\"underruns\":" << diagnostics.underruns << ","
        << "\"timelineJumps\":" << diagnostics.beatJumps << "}\n";

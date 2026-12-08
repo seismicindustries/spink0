@@ -67,6 +67,18 @@ public:
 
   std::size_t numPeers() const;
 
+  //! Offsets of the analog outputs (clock + reset) and of MIDI out against the Link timeline, in
+  //! ms: positive = later, negative = earlier. Clamped to +-kMaxOffsetMs, in kOffsetStepMs steps.
+  static constexpr double kMaxOffsetMs{99.};
+  static constexpr double kOffsetStepMs{0.5};
+  double analogOffsetMs() const;
+  void setAnalogOffsetMs(double /*offsetMs_*/);
+  double midiOffsetMs() const;
+  void setMidiOffsetMs(double /*offsetMs_*/);
+
+  //! Writes the settings (offsets) to disk. Returns false if that failed.
+  bool saveSettings() const;
+
   //! Monitoring only (see Engine::Diagnostics).
   Engine::Diagnostics diagnostics() const;
 
