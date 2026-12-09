@@ -50,6 +50,7 @@ Engine::Engine(Link& link)
   , m_beatJumps(0)
   , m_lastBeatJumpUs(0)
   , m_startGeneration(0)
+  , m_isPlaying(false)
 {
 }
 
@@ -58,8 +59,8 @@ Engine::Engine(Link& link)
 void Engine::startPlaying()
 {
   std::lock_guard<std::mutex> lock(m_engineDataGuard);
-  m_engineDataShared.resetBeatTime = true;
-  m_engineDataShared.isPlaying = true;
+  m_engineDataShared.requestStart = true;
+  m_engineDataShared.requestStop = false;
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -67,15 +68,15 @@ void Engine::startPlaying()
 void Engine::stopPlaying()
 {
   std::lock_guard<std::mutex> lock(m_engineDataGuard);
-  m_engineDataShared.isPlaying = false;
+  m_engineDataShared.requestStop = true;
+  m_engineDataShared.requestStart = false;
 }
 
 // -------------------------------------------------------------------------------------------------
 
 bool Engine::isPlaying() const
 {
-  std::lock_guard<std::mutex> lock(m_engineDataGuard);
-  return m_engineDataShared.isPlaying;
+  return m_isPlaying.load();
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -178,6 +179,28 @@ void Engine::setOutputLatency(Latency latency_)
 
 // -------------------------------------------------------------------------------------------------
 
+std::chrono::microseconds Engine::analogOffset() const
+{
+  return std::chrono::microseconds(m_analogOffsetUs.load());
+}
+
+void Engine::setAnalogOffset(std::chrono::microseconds offset_)
+{
+  m_analogOffsetUs = offset_.count();
+}
+
+std::chrono::microseconds Engine::midiOffset() const
+{
+  return std::chrono::microseconds(m_midiOffsetUs.load());
+}
+
+void Engine::setMidiOffset(std::chrono::microseconds offset_)
+{
+  m_midiOffsetUs = offset_.count();
+}
+
+// -------------------------------------------------------------------------------------------------
+
 const Engine::AudioBuffer& Engine::bufferClock() const
 {
   return m_bufferClock;
@@ -204,11 +227,31 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   std::fill(m_bufferClock.begin(), m_bufferClock.end(), 0.);
   std::fill(m_bufferReset.begin(), m_bufferReset.end(), 0.);
 
-  if (engineData.resetBeatTime)
+  const auto analogOffset = this->analogOffset();
+  const auto midiOffset = this->midiOffset();
+
+  // Transport. With Link start/stop sync the play state belongs to the session: our own start
+  // and stop requests go into it, and so do those of the other peers (e.g. Live's play button).
+  if (engineData.requestStart && !timeline.isPlaying())
   {
-    // Reset the timeline so that beat 0 lands at the beginning of
-    // this buffer and clear the flag.
-    timeline.requestBeatAtTime(0, hostTime, engineData.quantum);
+    // Start at the beginning of this buffer, or later by the largest negative offset: an output
+    // that runs ahead must still see beat 0 in its future, or its first clock pulse / MIDI Start
+    // would be missed.
+    const auto lead = std::max({std::chrono::microseconds(0), -analogOffset, -midiOffset});
+    timeline.setIsPlaying(true, hostTime + lead);
+  }
+  else if (engineData.requestStop && timeline.isPlaying())
+  {
+    timeline.setIsPlaying(false, hostTime);
+  }
+
+  const bool playing = timeline.isPlaying();
+  const bool started = playing && !m_isPlaying.load();
+  if (started)
+  {
+    // Beat 0 (start of the clock outputs, MIDI Start) at the start time. With other peers it
+    // lands on the next bar boundary of the session at or after that time.
+    timeline.requestBeatAtStartPlayingTime(0, engineData.quantum);
   }
 
   if (engineData.requestedTempo > 0)
@@ -220,7 +263,9 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   // Timeline modifications are complete, commit the results
   m_link.commitAudioSessionState(timeline);
 
-  if (engineData.resetBeatTime)
+  // Play state first: a thread that sees the new start generation then also sees it playing.
+  m_isPlaying = playing;
+  if (started)
   {
     m_startGeneration.fetch_add(1);
   }
@@ -230,7 +275,7 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   {
     const auto microsPerSample = 1e6 / m_sampleRate;
     const auto bufferEnd = hostTime + std::chrono::microseconds(llround(numSamples * microsPerSample));
-    const bool deliberateChange = engineData.resetBeatTime || engineData.requestedTempo > 0
+    const bool deliberateChange = started || engineData.requestedTempo > 0
                                   || engineData.quantum != m_expectedBeatQuantum;
     const bool warmingUp = m_samplesProcessed < kBeatJumpWarmupSeconds * m_sampleRate;
     m_samplesProcessed += static_cast<double>(numSamples);
@@ -250,12 +295,26 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
     m_hasExpectedBeat = true;
   }
 
-  if (engineData.isPlaying)
+  // The outputs show the timeline as it was analogOffset earlier (positive offset: later pulses).
+  // When the offset changes, the last pulse times move with it, so a pulse in progress keeps its
+  // length.
+  if (analogOffset != m_renderedAnalogOffset)
+  {
+    const auto delta = analogOffset - m_renderedAnalogOffset;
+    m_timeAtLastClick -= delta;
+    m_timeAtLastReset -= delta;
+    m_renderedAnalogOffset = analogOffset;
+  }
+
+  if (playing)
   {
     // As long as the engine is playing, generate metronome clicks in
     // the buffer at the appropriate beats.
-    renderMetronomeIntoBuffer(
-      timeline, engineData.quantum, engineData.clockMultiplier, hostTime, numSamples);
+    renderMetronomeIntoBuffer(timeline,
+      engineData.quantum,
+      engineData.clockMultiplier,
+      hostTime - analogOffset,
+      numSamples);
   }
 }
 
@@ -289,16 +348,16 @@ Engine::Data Engine::pullEngineData()
   {
     engineData.requestedTempo = m_engineDataShared.requestedTempo;
     m_engineDataShared.requestedTempo = 0;
-    engineData.resetBeatTime = m_engineDataShared.resetBeatTime;
-    m_engineDataShared.resetBeatTime = false;
+    engineData.requestStart = m_engineDataShared.requestStart;
+    m_engineDataShared.requestStart = false;
+    engineData.requestStop = m_engineDataShared.requestStop;
+    m_engineDataShared.requestStop = false;
 
-    m_engineDataLockFree.isPlaying = m_engineDataShared.isPlaying;
     m_engineDataLockFree.quantum = m_engineDataShared.quantum;
     m_engineDataLockFree.clockMultiplier = m_engineDataShared.clockMultiplier;
 
     m_engineDataGuard.unlock();
   }
-  engineData.isPlaying = m_engineDataLockFree.isPlaying;
   engineData.quantum = m_engineDataLockFree.quantum;
   engineData.clockMultiplier = m_engineDataLockFree.clockMultiplier;
 

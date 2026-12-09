@@ -34,6 +34,8 @@ namespace pi
 //! stops. If beat 0 has already passed when a start becomes visible, Song Position Pointer +
 //! Continue are sent on the next 16th note instead, so devices still lock in phase.
 //!
+//! Engine::midiOffset() shifts all of it against the Link timeline (set on the front panel).
+//!
 //! The UART must run at 31250 baud. On the Pi this is done with the midi-uart0 overlay, which maps
 //! a requested 38400 baud to 31250 (see README).
 class MidiOut

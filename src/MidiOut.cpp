@@ -53,9 +53,14 @@ const microseconds kMaxSleep{5000};
 //! Sleep until this close to the target, then busy-wait. Keeps wake-up jitter out of the output.
 const microseconds kSpinTime{200};
 
-//! After the audio thread has applied a start, give Link a moment to publish the new timeline to
-//! the app-side session state before acting on it (beat 0 lies at least one output latency ahead).
-const microseconds kStartSettleTime{10000};
+//! After the audio thread has applied a start, Link's own thread publishes the new timeline to the
+//! app-side session state. That usually takes well under a millisecond, but on a busy Pi Zero it
+//! can take longer than any fixed wait, so the start waits for the new timeline itself (see
+//! run()), and gives up after this long (then Song Position + Continue).
+const microseconds kStartTimelineTimeout{500000};
+
+//! Beat tolerance when recognizing the new timeline (Link keeps beats in micro-beats).
+const double kBeatTolerance{0.01};
 
 //! SCHED_FIFO priority: just above PortAudio's audio thread (which uses 1), so a running audio
 //! callback cannot delay a clock tick. The busy-wait is limited to kSpinTime per tick.
@@ -202,6 +207,7 @@ void MidiOut::run()
   bool wasPlaying = m_engine.isPlaying();
   auto lastStartGeneration = m_engine.startGeneration();
   bool startPending = false;
+  bool startTimelineSeen = false;
   microseconds startSeenAt{0};
   std::int64_t lastSentTick = std::numeric_limits<std::int64_t>::min();
 
@@ -210,13 +216,16 @@ void MidiOut::run()
     const auto now = m_link.clock().micros();
 
     // Transport ------------------------------------------------------------------------------
-    const bool playing = m_engine.isPlaying();
+    // Generation before play state: the audio thread writes them the other way round, so a new
+    // generation is never seen together with the old (stopped) play state.
     const auto startGeneration = m_engine.startGeneration();
+    const bool playing = m_engine.isPlaying();
     if (startGeneration != lastStartGeneration)
     {
       // The audio thread has re-aligned the timeline (beat 0 = start of the CV clock).
       lastStartGeneration = startGeneration;
       startPending = true;
+      startTimelineSeen = false;
       startSeenAt = now;
       lastSentTick = std::numeric_limits<std::int64_t>::min();
     }
@@ -235,8 +244,33 @@ void MidiOut::run()
     const auto quantum = m_engine.quantum();
     const auto state = m_link.captureAppSessionState();
 
+    if (startPending && !startTimelineSeen)
+    {
+      // The new timeline has arrived when the session plays and beat 0 lies at the start time
+      // (alone) or within one loop after it (with peers: the next bar boundary).
+      bool seen = false;
+      if (state.isPlaying())
+      {
+        const auto beatAtStart = state.beatAtTime(state.timeForIsPlaying(), quantum);
+        seen = beatAtStart > -quantum - kBeatTolerance && beatAtStart < kBeatTolerance;
+      }
+      if (seen || now - startSeenAt >= kStartTimelineTimeout)
+      {
+        if (!seen)
+        {
+          logMessage(LOG_WARNING, "new timeline not seen in time after a start");
+        }
+        startTimelineSeen = true;
+        // Ticks sent so far counted on the old timeline: start counting afresh.
+        lastSentTick = std::numeric_limits<std::int64_t>::min();
+      }
+    }
+
+    // User offset: a tick at Link time t goes out at t + offset (negative: ahead of Link).
+    const auto offset = m_engine.midiOffset();
+
     // Earliest tick we can still deliver in time: account for the longest message (5 bytes).
-    const auto beatNow = state.beatAtTime(now + 5 * kByteTime, quantum);
+    const auto beatNow = state.beatAtTime(now - offset + 5 * kByteTime, quantum);
     auto tick = static_cast<std::int64_t>(std::floor(beatNow * kTicksPerBeat)) + 1;
     if (lastSentTick != std::numeric_limits<std::int64_t>::min()
         && std::llabs(tick - (lastSentTick + 1)) <= kTicksPerBeat)
@@ -245,7 +279,8 @@ void MidiOut::run()
       // (immediately) rather than dropped. Only a real timeline jump (> 1 beat) resynchronizes.
       tick = lastSentTick + 1;
     }
-    const auto tickTime = state.timeAtBeat(static_cast<double>(tick) / kTicksPerBeat, quantum);
+    const auto tickTime
+      = state.timeAtBeat(static_cast<double>(tick) / kTicksPerBeat, quantum) + offset;
 
     if (tickTime - now > kMaxSleep)
     {
@@ -254,7 +289,7 @@ void MidiOut::run()
       continue;
     }
 
-    const bool startSettled = startPending && (now - startSeenAt) >= kStartSettleTime;
+    const bool startSettled = startPending && startTimelineSeen;
 
     if (startSettled && tick == 0)
     {

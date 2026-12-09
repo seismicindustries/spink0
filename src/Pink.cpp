@@ -7,6 +7,11 @@
 
 #include "Pink.h"
 
+#include <algorithm>
+#include <cmath>
+
+#include "Settings.h"
+
 // -------------------------------------------------------------------------------------------------
 
 namespace
@@ -79,7 +84,14 @@ namespace pi
 
 // -------------------------------------------------------------------------------------------------
 
-Pink::Pink(double tempo_, double length_, double clockMultiplier_) : m_link(tempo_), m_audio(m_link), m_midiOut(m_link, m_audio.engine())
+Pink::Pink(const Settings& settings_)
+  : m_defaultClockMultiplier(0)
+  , m_currentClockMultiplier(0)
+  , m_startStopSync(settings_.startStopSync)
+  , m_userTempo(settings_.tempo)
+  , m_link(settings_.tempo)
+  , m_audio(m_link)
+  , m_midiOut(m_link, m_audio.engine())
 {
   for (unsigned i = 0; i < k_clockMultipliers.size(); ++i)
   {
@@ -89,17 +101,14 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_) : m_link(temp
     }
   }
   m_currentClockMultiplier = m_defaultClockMultiplier;
-
-  if (clockMultiplier_ > 0.)
+  for (unsigned i = 0; i < k_clockMultipliers.size(); ++i)
   {
-    for (unsigned i = 0; i < k_clockMultipliers.size(); ++i)
+    if (k_clockMultipliers[i].label == settings_.clockMultiplier)
     {
-      if (k_clockMultipliers[i].value == clockMultiplier_)
-      {
-        m_currentClockMultiplier = i;
-      }
+      m_currentClockMultiplier = i;
     }
   }
+
   using namespace std::placeholders;
 
   // The tempo callback only reports remote changes to the UIs. It used to call setTempo(), which
@@ -108,13 +117,24 @@ Pink::Pink(double tempo_, double length_, double clockMultiplier_) : m_link(temp
 
   m_link.setNumPeersCallback(std::bind(&Pink::onLinkNumPeersChanged, this, _1));
 
+  // Start/stop sync: the run button starts and stops the whole session, and other peers (e.g.
+  // Live's play button) start and stop spink. The callback reports both.
+  m_link.setStartStopCallback(std::bind(&Pink::onLinkStartStopChanged, this, _1));
+  m_link.enableStartStopSync(m_startStopSync);
+
   m_link.enable(true);
 
-  // No setTempo(tempo_) here: m_link was constructed with it as the initial tempo already, and
-  // re-requesting it would push 120 BPM onto a session we are just joining.
-  setLoopLength(length_);
+  // No setTempo() here: m_link was constructed with the saved tempo as the initial tempo already,
+  // and re-requesting it would push it onto a session we are just joining.
+  setLoopLength(settings_.loopLength);
 
   m_audio.engine().setClockMultiplier(k_clockMultipliers[m_currentClockMultiplier].value);
+
+  setAnalogOffsetMs(settings_.analogOffsetMs);
+  setMidiOffsetMs(settings_.midiOffsetMs);
+
+  std::lock_guard<std::mutex> lock(m_mtxSettings);
+  m_settingsChanged = false; // nothing new to save yet
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -139,13 +159,11 @@ void Pink::setEnabled(bool enabled_)
     stopped = true;
   }
 
-  notifyListeners([&](Listener& l) {
-    l.statusChanged(enabled);
-    if (stopped)
-    {
-      l.runStatusChanged(false);
-    }
-  });
+  notifyListeners([&](Listener& l) { l.statusChanged(enabled); });
+  if (stopped)
+  {
+    notifyRunStatus(false);
+  }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -168,7 +186,7 @@ void Pink::togglePlay()
     m_audio.engine().startPlaying();
   }
 
-  notifyListeners([&](Listener& l) { l.runStatusChanged(!playing); });
+  notifyRunStatus(!playing);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -190,6 +208,8 @@ double Pink::tempo() const
 void Pink::setTempo(double tempo_)
 {
   m_audio.engine().setTempo(tempo_);
+  m_userTempo = tempo_;
+  markSettingsChanged();
   notifyListeners([&](Listener& l) { l.tempoChanged(tempo_); });
 }
 
@@ -205,6 +225,27 @@ void Pink::onLinkTempoChanged(double tempo_)
 void Pink::onLinkNumPeersChanged(std::size_t numPeers_)
 {
   notifyListeners([&](Listener& l) { l.numPeersChanged(numPeers_); });
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Pink::onLinkStartStopChanged(bool isPlaying_)
+{
+  notifyRunStatus(isPlaying_);
+}
+
+// -------------------------------------------------------------------------------------------------
+
+void Pink::notifyRunStatus(bool playing_)
+{
+  std::lock_guard<std::mutex> lock(m_mtxRunStatus);
+  const int playing = playing_ ? 1 : 0;
+  if (playing == m_notifiedPlaying)
+  {
+    return;
+  }
+  m_notifiedPlaying = playing;
+  notifyListeners([&](Listener& l) { l.runStatusChanged(playing_); });
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -235,6 +276,7 @@ double Pink::loopLength() const
 void Pink::setLoopLength(double length_)
 {
   m_audio.engine().setQuantum(length_);
+  markSettingsChanged();
   notifyListeners([&](Listener& l) { l.loopLengthChanged(length_); });
 }
 
@@ -278,6 +320,7 @@ void Pink::setClockMultiplierIndex(std::size_t index_)
   {
     m_currentClockMultiplier = static_cast<unsigned>(index_);
     m_audio.engine().setClockMultiplier(k_clockMultipliers[index_].value);
+    markSettingsChanged();
     const auto& label = k_clockMultipliers[index_].label;
     notifyListeners([&](Listener& l) { l.clockMultiplierChanged(label); });
   }
@@ -288,6 +331,88 @@ void Pink::setClockMultiplierIndex(std::size_t index_)
 std::size_t Pink::numPeers() const
 {
   return m_link.numPeers();
+}
+
+// -------------------------------------------------------------------------------------------------
+
+namespace
+{
+double clampOffsetMs(double offsetMs_)
+{
+  const auto steps = std::round(offsetMs_ / Pink::kOffsetStepMs);
+  return std::max(-Pink::kMaxOffsetMs, std::min(Pink::kMaxOffsetMs, steps * Pink::kOffsetStepMs));
+}
+
+std::chrono::microseconds toMicros(double ms_)
+{
+  return std::chrono::microseconds(std::llround(ms_ * 1000.));
+}
+} // namespace
+
+double Pink::analogOffsetMs() const
+{
+  return m_audio.engine().analogOffset().count() / 1000.;
+}
+
+void Pink::setAnalogOffsetMs(double offsetMs_)
+{
+  m_audio.engine().setAnalogOffset(toMicros(clampOffsetMs(offsetMs_)));
+  markSettingsChanged();
+}
+
+double Pink::midiOffsetMs() const
+{
+  return m_audio.engine().midiOffset().count() / 1000.;
+}
+
+void Pink::setMidiOffsetMs(double offsetMs_)
+{
+  m_audio.engine().setMidiOffset(toMicros(clampOffsetMs(offsetMs_)));
+  markSettingsChanged();
+}
+
+namespace
+{
+//! Writes this long after the last change, so turning the encoder does not write on every step.
+const auto kSettingsSaveDelay = std::chrono::seconds(2);
+} // namespace
+
+void Pink::markSettingsChanged()
+{
+  std::lock_guard<std::mutex> lock(m_mtxSettings);
+  m_settingsChanged = true;
+  m_settingsChangedAt = std::chrono::steady_clock::now();
+}
+
+bool Pink::saveSettings()
+{
+  // Held while reading and writing: a change made meanwhile marks the settings changed again
+  // (after this) and is saved next time; two saves never write the file at once.
+  std::lock_guard<std::mutex> lock(m_mtxSettings);
+  m_settingsChanged = false;
+
+  Settings settings;
+  settings.tempo = m_userTempo;
+  settings.loopLength = loopLength();
+  settings.clockMultiplier = clockMultiplierLabel();
+  settings.analogOffsetMs = analogOffsetMs();
+  settings.midiOffsetMs = midiOffsetMs();
+  settings.startStopSync = m_startStopSync;
+  return settings.save();
+}
+
+bool Pink::saveSettingsIfChanged(bool waitForIdle_)
+{
+  {
+    std::lock_guard<std::mutex> lock(m_mtxSettings);
+    if (!m_settingsChanged
+        || (waitForIdle_
+            && std::chrono::steady_clock::now() - m_settingsChangedAt < kSettingsSaveDelay))
+    {
+      return true;
+    }
+  }
+  return saveSettings();
 }
 
 // -------------------------------------------------------------------------------------------------

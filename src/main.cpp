@@ -24,6 +24,7 @@
 #include <pink-config.h>
 
 #include "Pink.h"
+#include "Settings.h"
 #include "StatusFile.h"
 
 #include "ui/UserInterfaceNone.h"
@@ -186,8 +187,16 @@ int main(int /*argc_*/, char* /*argv_*/[])
   try
   {
     // Exactly one instance: every Pink owns its own Link peer and its own audio stream.
-    auto pink = std::make_shared<Pink>(120., 4., 1.0);
+    const auto settings = Settings::load();
+    auto pink = std::make_shared<Pink>(settings);
     log.info("audio: %s", pink->audioDescription().c_str());
+    log.info("settings (%s): tempo %.2f, length %.2f, ppqn %s, start/stop sync %s",
+      Settings::path().c_str(),
+      settings.tempo,
+      pink->loopLength(),
+      pink->clockMultiplierLabel().c_str(),
+      settings.startStopSync ? "on" : "off");
+    log.info("offsets: analog %+.1f ms, MIDI %+.1f ms", pink->analogOffsetMs(), pink->midiOffsetMs());
 
     LogListener logListener(pink, log);
 
@@ -209,6 +218,7 @@ int main(int /*argc_*/, char* /*argv_*/[])
 
     StatusFile statusFile(pink->audioDescription());
     bool statusFileWarned = false;
+    bool settingsWarned = false;
 
     log.info("running");
 
@@ -222,7 +232,13 @@ int main(int /*argc_*/, char* /*argv_*/[])
         log.warning("cannot write %s (status for the setup page)", statusFile.path().c_str());
         statusFileWarned = true;
       }
+      if (!pink->saveSettingsIfChanged() && !settingsWarned)
+      {
+        log.warning("cannot write %s (settings)", Settings::path().c_str());
+        settingsWarned = true;
+      }
     }
+    pink->saveSettingsIfChanged(false); // a change from the last seconds would be lost otherwise
     log.info("stopping");
   }
   catch (const std::exception& e)

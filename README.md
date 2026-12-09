@@ -34,8 +34,9 @@ And the necessary changes & hardware files for the spink-0 adaption.
 | encoder | change the value shown: tempo (0.25 BPM steps), loop length, clock multiplier |
 | encoder button, short press | next page: tempo → length → clock multiplier → Link peers (`2P`) |
 | encoder button, **held 3 s** | start the access point: shows `----`, then `AP` for 3 s, then the current page again |
-| run button | start / stop the clock (on press) |
+| run button | start / stop the clock (on press); with [start/stop sync](#startstop-sync-and-saved-settings) the whole Link session |
 | run button, **held 3 s** | join the strongest saved network in range: shows `----`, then `NET` (joined) or `----` (none yet, NetworkManager keeps trying). The press also starts/stops the clock. |
+| **hold the encoder button, then press run** | open / close the [offset settings](#offsets) |
 
 ## Installation
 
@@ -156,6 +157,50 @@ Findings on a test unit (Raspberry Pi OS Trixie, kernel 6.18, December 2026):
   by itself, so `spink-netd` starts a connect to the strongest saved network in range every
   minute, and does not start its access point while one is in range.
 - The log line `FT: Invalid key management type` is harmless.
+
+### Offsets
+
+The analog outputs (clock and reset together) and MIDI out each have an offset against the Link
+timeline, to line up gear that reacts late (or early):
+
+- **positive** = the output comes later, **negative** = earlier (to make up for a receiver that
+  reacts late), **-99.0 to +99.0 ms in 0.5 ms steps**.
+- **open / close:** hold the encoder button and press run. Neither button does its usual job then.
+- **in the settings:**
+  - the display shows `CLr` (clock/reset) for a second and the **ppqn LED blinks**: offset of the analog outputs,
+  - a short press on the encoder button switches to `MIDI`, the **length LED blinks**: offset of
+    MIDI out (and back),
+  - turning the encoder changes the value, shown in ms (`-12.5`),
+  - run still starts / stops the clock, so the effect can be checked right away.
+- the settings close by themselves after 10 s without input. Closing saves them to
+  `/var/lib/spink/settings.conf` (`ERR` on the display if that fails, see
+  [saved settings](#startstop-sync-and-saved-settings)); they are loaded at start
+  (`journalctl -t pinkd` shows them) and are part of `/run/spink/status.json`.
+- with a negative offset, a start is placed that much later on the timeline (at most 99 ms), so
+  the first clock pulse and the MIDI Start are not missed.
+- changing an offset while the clock runs shifts the output by 0.5 ms per step: a pulse can come
+  a little early or late once.
+
+How much offset a device needs can be measured, for example by recording its output in Live
+(with Link on) and reading the distance to the grid.
+
+### Start/stop sync and saved settings
+
+- **start/stop sync** (Link): the run button starts and stops the whole Link session, and peers
+  that support it (Live's play button, many Link apps) start and stop spink. With other peers, a
+  start lands on the next bar boundary of the session (loop length = quantum), so the first clock
+  pulse, the reset pulse and the MIDI Start all come on the downbeat. If the session is already
+  playing when spink joins, spink starts with it. The run LED follows the session.
+- **saved settings:** tempo, loop length, clock multiplier (ppqn) and the offsets are written to
+  `/var/lib/spink/settings.conf` 2 s after the last change, and loaded at start. The tempo saved
+  is the one set on the module; in a Link session the session's tempo wins as usual.
+- start/stop sync can be switched off in that file, with pinkd stopped:
+  ```bash
+  sudo systemctl stop pinkd
+  sudo sed -i 's/^start_stop_sync=.*/start_stop_sync=0/' /var/lib/spink/settings.conf
+  sudo systemctl start pinkd
+  ```
+  The start line in the log (`journalctl -t pinkd`) shows the settings in effect.
 
 ### Audio device
 

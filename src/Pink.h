@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -19,6 +20,7 @@
 
 #include "Audio.h"
 #include "MidiOut.h"
+#include "Settings.h"
 
 // -------------------------------------------------------------------------------------------------
 
@@ -44,7 +46,9 @@ public:
 
   using ClockMultipliers = std::vector<ClockMultiplier>;
 
-  Pink(double /*tempo_*/, double /*length_*/, double /*clockMultiplier_*/);
+  //! Starts with the saved settings (tempo, loop length, clock multiplier, offsets, start/stop
+  //! sync). An unknown clock multiplier label falls back to "1".
+  explicit Pink(const Settings& /*settings_*/);
 
   bool isEnabled() const;
   void setEnabled(bool /*enabled_*/);
@@ -66,6 +70,23 @@ public:
   void setClockMultiplierIndex(std::size_t /*index_*/);
 
   std::size_t numPeers() const;
+
+  //! Offsets of the analog outputs (clock + reset) and of MIDI out against the Link timeline, in
+  //! ms: positive = later, negative = earlier. Clamped to +-kMaxOffsetMs, in kOffsetStepMs steps.
+  static constexpr double kMaxOffsetMs{99.};
+  static constexpr double kOffsetStepMs{0.5};
+  double analogOffsetMs() const;
+  void setAnalogOffsetMs(double /*offsetMs_*/);
+  double midiOffsetMs() const;
+  void setMidiOffsetMs(double /*offsetMs_*/);
+
+  //! Writes the settings to disk now. Returns false if that failed.
+  bool saveSettings();
+
+  //! Writes the settings if something changed and nothing else has changed for a while (so
+  //! turning the encoder does not write on every step). waitForIdle_ false: right away (on exit).
+  //! Returns false if writing failed.
+  bool saveSettingsIfChanged(bool waitForIdle_ = true);
 
   //! Monitoring only (see Engine::Diagnostics).
   Engine::Diagnostics diagnostics() const;
@@ -107,6 +128,13 @@ private:
   // Link callbacks, invoked on a Link-managed thread.
   void onLinkTempoChanged(double tempo_);
   void onLinkNumPeersChanged(std::size_t numPeers_);
+  void onLinkStartStopChanged(bool isPlaying_);
+
+  //! Tells the listeners about a new run state, once (our own start/stop is reported right away
+  //! and again by Link's start/stop callback).
+  void notifyRunStatus(bool playing_);
+
+  void markSettingsChanged();
 
   void notifyListeners(const std::function<void(Listener&)>& fn_);
 
@@ -115,6 +143,15 @@ private:
 
   std::mutex m_mtxRunning;
   std::mutex m_mtxListeners;
+  std::mutex m_mtxRunStatus;
+  int m_notifiedPlaying{-1}; // -1: not reported yet
+
+  // Settings (guarded by m_mtxSettings)
+  std::mutex m_mtxSettings;
+  bool m_startStopSync;
+  bool m_settingsChanged{false};
+  std::chrono::steady_clock::time_point m_settingsChangedAt{};
+  std::atomic<double> m_userTempo; // last tempo set on the module (saved, not the session's)
 
   ableton::Link m_link;
   Audio m_audio;

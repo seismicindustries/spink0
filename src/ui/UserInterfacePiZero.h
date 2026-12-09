@@ -34,9 +34,13 @@ namespace pi
 //! - encoder button, short press: next display page (tempo, length, ppqn, peers)
 //! - encoder button, held 3 s: start the module's own WLAN access point (the display shows "----",
 //!   then "AP" for 3 s, then the current page again: the clock runs in both WLAN modes)
-//! - run button: start/stop the clock (on press)
+//! - run button: start/stop the clock (on press), with Link start/stop sync the whole session
 //! - run button, held 3 s: join the strongest saved WLAN network in range (the press has already
 //!   started/stopped the clock; switching modes interrupts the session anyway)
+//! - encoder button held + run button: open / close the settings (offsets against Link, saved on
+//!   closing). Blinking ppqn LED ("CLr", clock/reset): analog outputs, blinking length LED ("MIDI"): MIDI out.
+//!   Encoder: -99.0 .. +99.0 ms in 0.5 ms steps, encoder button: switch between the two. Run
+//!   still starts/stops the clock. Closes itself after kSettingsTimeout without input.
 class UserInterfacePiZero : public UserInterface
 {
 public:
@@ -54,6 +58,13 @@ public:
     length,
     ppqn,
     peers,
+  };
+
+  enum class SettingsPage
+  {
+    closed,
+    analogOffset,
+    midiOffset,
   };
 
   //! Throws if the GPIO lines cannot be requested.
@@ -74,6 +85,13 @@ private:
 
   void display(double /*value_*/);
   void display(const std::string& /*value_*/);
+  //! Offset in ms, one decimal, sign in front: "-12.5", " 0.0", "99.0".
+  void displayOffset(double /*offsetMs_*/);
+
+  //! Input thread only.
+  void openSettings();
+  void closeSettings();
+  void showSettingsPage();
 
   //! Shows text instead of the current page until the given time.
   void showMessage(const std::string& text_, Clock::duration duration_);
@@ -101,6 +119,10 @@ private:
   Clock::time_point m_messageUntil{};
 
   std::atomic<DisplayState> m_displayState{DisplayState::tempo};
+  std::atomic<SettingsPage> m_settingsPage{SettingsPage::closed};
+  Clock::time_point m_settingsLastInput{}; // input thread only
+  Clock::time_point m_blinkToggledAt{};    // input thread only
+  std::atomic_bool m_blinkOn{false};
   unsigned m_lastEncoderValue{0b11};
 
   // long presses (input thread only)

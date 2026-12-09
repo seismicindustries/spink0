@@ -89,6 +89,8 @@ set(PINK_SRCS
   src/MidiOut.h
   src/Pink.cpp
   src/Pink.h
+  src/Settings.cpp
+  src/Settings.h
   src/StatusFile.cpp
   src/StatusFile.h
   src/main.cpp
