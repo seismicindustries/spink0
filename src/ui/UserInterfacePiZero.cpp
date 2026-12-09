@@ -244,7 +244,7 @@ void UserInterfacePiZero::showSettingsPage()
   m_settingsLastInput = now;
   m_blinkToggledAt = now;
   m_blinkOn = true;
-  showMessage(m_settingsPage == SettingsPage::midiOffset ? "MIDI" : "CLK", kSettingsLabelDuration);
+  showMessage(m_settingsPage == SettingsPage::midiOffset ? "MIDI" : "CLR", kSettingsLabelDuration);
 }
 
 // -------------------------------------------------------------------------------------------------

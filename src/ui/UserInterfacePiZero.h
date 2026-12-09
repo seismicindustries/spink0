@@ -38,7 +38,7 @@ namespace pi
 //! - run button, held 3 s: join the strongest saved WLAN network in range (the press has already
 //!   started/stopped the clock; switching modes interrupts the session anyway)
 //! - encoder button held + run button: open / close the settings (offsets against Link, saved on
-//!   closing). Blinking ppqn LED ("CLK"): analog outputs, blinking length LED ("MIDI"): MIDI out.
+//!   closing). Blinking ppqn LED ("CLr", clock/reset): analog outputs, blinking length LED ("MIDI"): MIDI out.
 //!   Encoder: -99.0 .. +99.0 ms in 0.5 ms steps, encoder button: switch between the two. Run
 //!   still starts/stops the clock. Closes itself after kSettingsTimeout without input.
 class UserInterfacePiZero : public UserInterface

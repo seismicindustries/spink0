@@ -167,7 +167,7 @@ timeline, to line up gear that reacts late (or early):
   reacts late), **-99.0 to +99.0 ms in 0.5 ms steps**.
 - **open / close:** hold the encoder button and press run. Neither button does its usual job then.
 - **in the settings:**
-  - the display shows `CLK` for a second and the **ppqn LED blinks**: offset of the analog outputs,
+  - the display shows `CLr` (clock/reset) for a second and the **ppqn LED blinks**: offset of the analog outputs,
   - a short press on the encoder button switches to `MIDI`, the **length LED blinks**: offset of
     MIDI out (and back),
   - turning the encoder changes the value, shown in ms (`-12.5`),

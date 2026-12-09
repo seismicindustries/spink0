@@ -263,11 +263,12 @@ void Engine::process(const std::chrono::microseconds hostTime, const std::size_t
   // Timeline modifications are complete, commit the results
   m_link.commitAudioSessionState(timeline);
 
+  // Play state first: a thread that sees the new start generation then also sees it playing.
+  m_isPlaying = playing;
   if (started)
   {
     m_startGeneration.fetch_add(1);
   }
-  m_isPlaying = playing;
 
   // Timeline continuity check: the beat at the start of this buffer should be where the previous
   // buffer ended. Deliberate changes (our own reset/tempo request, a new quantum) are skipped.
